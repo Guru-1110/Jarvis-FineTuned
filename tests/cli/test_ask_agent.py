@@ -275,12 +275,14 @@ class TestAskAgentOption:
         self,
         runner,
         agent_setup,
+        monkeypatch,
         tools_enabled,
         agent_tools,
     ):
         agent_setup.config.tools.enabled = tools_enabled
         agent_setup.config.agent.tools = agent_tools
 
+        monkeypatch.setattr(_ask_mod, "_interactive_confirm", lambda prompt: True)
         result = runner.invoke(
             cli,
             ["ask", "--agent", "confirming_agent", "Hello"],
@@ -289,6 +291,19 @@ class TestAskAgentOption:
         assert result.exit_code == 0
         assert "executed!" in result.output
         agent_setup.engine.generate.assert_not_called()
+
+    def test_dangerous_tool_denied_without_tty(self, runner, agent_setup):
+        """Without a TTY, a confirmation-gated tool must be denied."""
+        agent_setup.config.tools.enabled = ["dangerous"]
+        agent_setup.config.agent.tools = ""
+
+        result = runner.invoke(
+            cli,
+            ["ask", "--agent", "confirming_agent", "Hello"],
+        )
+
+        assert result.exit_code == 0
+        assert "execution denied by user" in result.output.lower()
 
 
 class TestAskSkillsAndTraces:
