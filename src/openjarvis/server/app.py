@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import pathlib
@@ -11,6 +12,10 @@ import time
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import Headers
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.responses import PlainTextResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from openjarvis.server.analytics_routes import (
     configure_analytics,
@@ -31,6 +36,172 @@ from openjarvis.server.upload_router import router as upload_router
 logger = logging.getLogger(__name__)
 _MANAGED_SHUTDOWN_GRACE_SECONDS = 0.25
 _MANAGED_SHUTDOWN_DRAIN_SECONDS = 10.0
+_DEFAULT_ALLOWED_HOSTS = ("localhost", "127.0.0.1", "::1", "tauri.localhost")
+_HOST_FORBIDDEN_CHARS = frozenset("/\\@?#")
+
+
+def _is_valid_port(port: str) -> bool:
+    """Return True when *port* is an integer TCP port string in 1..65535."""
+    return port.isascii() and port.isdigit() and 1 <= int(port) <= 65535
+
+
+def _is_loopback_bind(host: str) -> bool:
+    """Return True when *host* is empty or refers to a loopback interface."""
+    candidate = host.strip()
+    if candidate.startswith("[") and candidate.endswith("]"):
+        candidate = candidate[1:-1]
+    if not candidate or candidate.lower() == "localhost":
+        return True
+    try:
+        addr = ipaddress.ip_address(candidate)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    return addr.is_loopback
+
+
+def _extract_host(raw_host: str) -> str | None:
+    """Parse an HTTP Host header into a canonical lowercase hostname or IP.
+
+    Accepts bracketed IPv6 literals (``[::1]``, ``[::1]:8000``) and standard
+    hostname/IPv4 headers with optional ``:port``. Rejects empty/whitespace
+    values, raw unbracketed IPv6 literals (``::1``), invalid ports, and
+    authority/path injection characters.
+    """
+    value = raw_host.strip()
+    if not value or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value):
+        return None
+    if any(c in _HOST_FORBIDDEN_CHARS for c in value):
+        return None
+
+    if value.startswith("["):
+        end = value.find("]")
+        if end <= 1:
+            return None
+        inner = value[1:end]
+        rest = value[end + 1 :]
+        if rest:
+            if not rest.startswith(":") or not _is_valid_port(rest[1:]):
+                return None
+        try:
+            return str(ipaddress.IPv6Address(inner))
+        except ValueError:
+            return None
+
+    if "]" in value or value.count(":") > 1:
+        return None
+
+    host, sep, port = value.partition(":")
+    if sep and not _is_valid_port(port):
+        return None
+    return host.lower() or None
+
+
+class _HostValidationMiddleware(TrustedHostMiddleware):
+    """TrustedHostMiddleware with RFC 3986 bracketed IPv6 and strict checks."""
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        allowed_hosts: list[str] | tuple[str, ...] | None = None,
+        www_redirect: bool = False,
+    ) -> None:
+        normalized = [self._normalize_pattern(p) for p in (allowed_hosts or ["*"])]
+        super().__init__(app, allowed_hosts=normalized, www_redirect=www_redirect)
+
+    @staticmethod
+    def _normalize_pattern(pattern: str) -> str:
+        candidate = pattern.strip()
+        if candidate.startswith("[") and candidate.endswith("]"):
+            inner = candidate[1:-1]
+            try:
+                return str(ipaddress.IPv6Address(inner))
+            except ValueError:
+                return candidate.lower()
+        try:
+            return str(ipaddress.IPv6Address(candidate))
+        except ValueError:
+            return candidate.lower()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if self.allow_any or scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+
+        headers = Headers(scope=scope)
+        raw_hosts = headers.getlist("host")
+        if len(raw_hosts) != 1:
+            response = PlainTextResponse("Invalid host header", status_code=400)
+            await response(scope, receive, send)
+            return
+
+        host = _extract_host(raw_hosts[0])
+        is_valid = host is not None and any(
+            host == pattern
+            or (
+                pattern.startswith("*")
+                and len(host) > len(pattern[1:])
+                and host.endswith(pattern[1:])
+            )
+            for pattern in self.allowed_hosts
+        )
+        if is_valid:
+            await self.app(scope, receive, send)
+        else:
+            response = PlainTextResponse("Invalid host header", status_code=400)
+            await response(scope, receive, send)
+
+
+def _clean_host_entries(entries: object) -> list[str]:
+    if entries is None:
+        return []
+    cleaned: list[str] = []
+    for item in entries:
+        if not isinstance(item, str):
+            continue
+        token = item.strip()
+        if not token or token == "*":
+            continue
+        cleaned.append(token)
+    return cleaned
+
+
+def _resolve_allowed_hosts(
+    allowed_hosts: list[str] | tuple[str, ...] | None,
+    *,
+    bind_host: str,
+) -> list[str] | None:
+    """Resolve trusted hosts for Host-header validation, or ``None`` to skip.
+
+    Loopback binds always enforce the default allowlist plus any explicit
+    entries. Non-loopback or wildcard binds skip Host validation unless
+    ``allowed_hosts`` or ``OPENJARVIS_ALLOWED_HOSTS`` is set; the API key
+    is the protection there.
+    """
+    if allowed_hosts is not None:
+        explicit = _clean_host_entries(allowed_hosts)
+    else:
+        env_hosts = os.environ.get("OPENJARVIS_ALLOWED_HOSTS", "").strip()
+        explicit = _clean_host_entries(env_hosts.split(",") if env_hosts else [])
+
+    if _is_loopback_bind(bind_host):
+        candidates = [*_DEFAULT_ALLOWED_HOSTS, *explicit]
+    elif explicit:
+        candidates = list(explicit)
+    else:
+        # Non-loopback binds skip Host validation unless allowed_hosts or
+        # OPENJARVIS_ALLOWED_HOSTS is set; the API key is the protection there.
+        return None
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for item in candidates:
+        key = _HostValidationMiddleware._normalize_pattern(item)
+        if key not in seen:
+            seen.add(key)
+            deduped.append(item)
+    return deduped
 
 
 def _restore_sendblue_bindings(app: FastAPI) -> None:
@@ -180,6 +351,8 @@ def create_app(
     api_key: str = "",
     webhook_config: dict | None = None,
     cors_origins: list[str] | None = None,
+    allowed_hosts: list[str] | None = None,
+    bind_host: str = "",
 ) -> FastAPI:
     """Create and configure the FastAPI application.
 
@@ -522,6 +695,36 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    resolved_bind_host = bind_host.strip() if isinstance(bind_host, str) else ""
+    if not resolved_bind_host:
+        cfg_for_host = config
+        if cfg_for_host is None:
+            try:
+                from openjarvis.core.config import load_config
+
+                cfg_for_host = load_config()
+            except Exception as exc:
+                logger.warning(
+                    "Failed to load config while resolving bind host (%s); "
+                    "defaulting host validation to loopback",
+                    type(exc).__name__,
+                )
+                cfg_for_host = None
+        server_cfg = getattr(cfg_for_host, "server", None)
+        cfg_host = getattr(server_cfg, "host", "")
+        if isinstance(cfg_host, str):
+            resolved_bind_host = cfg_host.strip()
+
+    _allowed_hosts = _resolve_allowed_hosts(
+        allowed_hosts, bind_host=resolved_bind_host
+    )
+    if _allowed_hosts is not None:
+        app.add_middleware(
+            _HostValidationMiddleware,
+            allowed_hosts=_allowed_hosts,
+            www_redirect=False,
+        )
 
     # Mount webhook routes (always — SendBlue may be configured dynamically)
     if webhook_config:
