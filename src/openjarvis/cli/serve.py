@@ -5,9 +5,14 @@ from __future__ import annotations
 import logging
 import os
 import sys
+from collections.abc import MutableMapping
+from pathlib import Path
 
 import click
+import tomlkit
+import tomllib
 from rich.console import Console
+from rich.markup import escape
 
 from openjarvis.cli._banner import print_banner
 from openjarvis.core.config import load_config
@@ -27,6 +32,84 @@ from openjarvis.intelligence import (
 logger = logging.getLogger(__name__)
 
 _DEFAULT_TOOLS = frozenset({"think", "calculator", "web_search"})
+
+
+def _resolve_active_config_path(config: object) -> Path:
+    """Return the active ``config.toml`` path for the running ``serve`` call."""
+    source = getattr(config, "__dict__", {}).get("_config_source_path")
+    if source is not None:
+        return Path(source)
+    custom = os.environ.get("OPENJARVIS_CONFIG", "").strip()
+    if custom:
+        return Path(custom).expanduser().resolve()
+    return get_config_dir() / "config.toml"
+
+
+def _resolve_or_provision_api_key(config: object, console: Console) -> str:
+    """Return the server API key, provisioning one into ``config.toml`` if absent.
+
+    Precedence: ``OPENJARVIS_API_KEY`` env var > ``[server.auth].api_key`` in the
+    active ``config.toml`` > newly generated key persisted to ``config.toml``.
+    Never logs the secret value and never persists an env-supplied key.
+    """
+    env_key = os.environ.get("OPENJARVIS_API_KEY", "")
+    if env_key.strip():
+        return env_key
+
+    cfg_path = _resolve_active_config_path(config)
+    raw_text = ""
+    if cfg_path.exists():
+        raw_text = cfg_path.read_text(encoding="utf-8")
+        parsed = tomllib.loads(raw_text)
+        server_sec = parsed.get("server")
+        auth_sec = server_sec.get("auth") if isinstance(server_sec, dict) else None
+        existing = auth_sec.get("api_key") if isinstance(auth_sec, dict) else None
+        if isinstance(existing, str) and existing.strip():
+            return existing
+
+    from openjarvis.security.file_utils import secure_write_text
+    from openjarvis.server.auth_middleware import generate_api_key
+
+    api_key = generate_api_key()
+    doc = tomlkit.parse(raw_text) if raw_text else tomlkit.document()
+
+    if "server" not in doc:
+        server_table = tomlkit.table(is_super_table=True)
+        doc["server"] = server_table
+    else:
+        server_table = doc["server"]
+        if not isinstance(server_table, MutableMapping):
+            raise ValueError(f"Expected [server] to be a TOML table in {cfg_path}")
+
+    if "auth" not in server_table:
+        auth_table = tomlkit.table()
+        server_table["auth"] = auth_table
+    else:
+        auth_table = server_table["auth"]
+        if not isinstance(auth_table, MutableMapping):
+            raise ValueError(f"Expected [server.auth] to be a TOML table in {cfg_path}")
+
+    auth_table["api_key"] = api_key
+    serialized = tomlkit.dumps(doc)
+    # Apply owner-only 0600 permissions; on Windows os.chmod(0o600) is largely
+    # a no-op, so do not fail if chmod cannot apply on the host filesystem.
+    try:
+        secure_write_text(cfg_path, serialized, mode=0o600, encoding="utf-8")
+    except OSError:
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(serialized, encoding="utf-8")
+        try:
+            os.chmod(cfg_path, 0o600)
+        except OSError:
+            pass
+
+    console.print(
+        "[yellow]No API key configured.[/yellow] "
+        "Generated a server API key and saved it to "
+        f"[cyan]{escape(str(cfg_path))}[/cyan] "
+        "([dim]\\[server.auth].api_key[/dim])."
+    )
+    return api_key
 
 
 def _resolve_server_cors_origins(configured: object) -> list[str]:
@@ -716,19 +799,7 @@ def serve(
             logger.debug("Agent scheduler init failed: %s", exc)
 
     # --- Channel Gateway: API key, sessions, ChannelBridge ---
-    import os as _os
-
-    api_key = _os.environ.get("OPENJARVIS_API_KEY", "")
-    if not api_key:
-        try:
-            import tomllib
-
-            _cfg_path = str(get_config_dir() / "config.toml")
-            with open(_cfg_path, "rb") as _f:
-                _raw = tomllib.load(_f)
-            api_key = _raw.get("server", {}).get("auth", {}).get("api_key", "")
-        except (FileNotFoundError, ImportError):
-            pass
+    api_key = _resolve_or_provision_api_key(config, console)
 
     from openjarvis.server.auth_middleware import check_bind_safety
 
@@ -748,10 +819,10 @@ def serve(
         logger.info("Credentials loaded — %s", ", ".join(_cred_parts))
 
     webhook_config = {
-        "twilio_auth_token": _os.environ.get("TWILIO_AUTH_TOKEN", ""),
-        "bluebubbles_password": _os.environ.get("BLUEBUBBLES_PASSWORD", ""),
-        "whatsapp_verify_token": _os.environ.get("WHATSAPP_VERIFY_TOKEN", ""),
-        "whatsapp_app_secret": _os.environ.get("WHATSAPP_APP_SECRET", ""),
+        "twilio_auth_token": os.environ.get("TWILIO_AUTH_TOKEN", ""),
+        "bluebubbles_password": os.environ.get("BLUEBUBBLES_PASSWORD", ""),
+        "whatsapp_verify_token": os.environ.get("WHATSAPP_VERIFY_TOKEN", ""),
+        "whatsapp_app_secret": os.environ.get("WHATSAPP_APP_SECRET", ""),
     }
 
     # Wrap existing channel in ChannelBridge orchestrator

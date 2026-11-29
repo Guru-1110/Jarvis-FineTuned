@@ -86,6 +86,7 @@ def test_serve_wires_persona_builder_into_served_agent(
     config.agent.context_from_memory = False
 
     engine = _fake_engine()
+    monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
     monkeypatch.setattr(serve_mod, "load_config", lambda *a, **k: config)
     monkeypatch.setattr(serve_mod, "get_engine", lambda *a, **k: ("mock", engine))
     monkeypatch.setattr(serve_mod, "discover_engines", lambda *a, **k: {})
