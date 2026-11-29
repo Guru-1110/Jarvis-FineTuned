@@ -60,22 +60,33 @@ class UnsafeCodeError(ValueError):
     """Raised when submitted code fails AST validation."""
 
 
-def _validate_ast(code: str) -> None:
+def _validate_ast(
+    code: str,
+    *,
+    allowed_imports: frozenset[str] = _ALLOWED_IMPORTS,
+    extra_blocked_names: frozenset[str] = frozenset(),
+    extra_blocked_load_names: frozenset[str] = frozenset(),
+) -> None:
     """Reject code that could escape the interpreter or perform IO.
 
     Raises :class:`UnsafeCodeError` (or ``SyntaxError``) on anything unsafe.
     Blocking is by *structure*, not by string matching, so obfuscation such as
     ``getattr(x, 'sys'+'tem')`` or spacing tricks cannot slip through.
     """
+    blocked_names = (
+        _BLOCKED_NAMES | extra_blocked_names if extra_blocked_names else _BLOCKED_NAMES
+    )
     tree = ast.parse(code, mode="exec")
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name not in _ALLOWED_IMPORTS:
+                if alias.name not in allowed_imports:
                     raise UnsafeCodeError(f"import of '{alias.name}' is not allowed")
         elif isinstance(node, ast.ImportFrom):
-            if node.module not in _ALLOWED_IMPORTS or any(
-                alias.name == "*" for alias in node.names
+            if (
+                node.level
+                or node.module not in allowed_imports
+                or any(alias.name == "*" for alias in node.names)
             ):
                 raise UnsafeCodeError(f"import from '{node.module}' is not allowed")
         elif isinstance(node, ast.Attribute):
@@ -84,7 +95,9 @@ def _validate_ast(code: str) -> None:
             if node.attr.startswith("_"):
                 raise UnsafeCodeError(f"private attribute access '{node.attr}' blocked")
         elif isinstance(node, ast.Name):
-            if node.id in _BLOCKED_NAMES:
+            if node.id in blocked_names or (
+                node.id in extra_blocked_load_names and isinstance(node.ctx, ast.Load)
+            ):
                 raise UnsafeCodeError(f"use of '{node.id}' is not allowed")
             if node.id.startswith("__") and node.id.endswith("__"):
                 raise UnsafeCodeError(f"dunder name '{node.id}' is not allowed")
