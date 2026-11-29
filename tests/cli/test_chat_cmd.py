@@ -663,6 +663,9 @@ class TestChatAgents:
         config.intelligence.default_model = "test-model"
         config.agent.tools = "dangerous_chat"
         config.agent.max_turns = 3
+        # Confirmation prompting runs after capability checks; opt out of default-deny
+        # so the test tool reaches the interactive confirmation prompt.
+        config.security.capabilities.default_deny = False
 
         AgentRegistry.register_value("tool_chat_agent", _ToolChatAgent)
         ToolRegistry.register_value("dangerous_chat", _DangerousChatTool)

@@ -24,7 +24,8 @@ class TestFileReadTool:
         assert result.success is False
         assert "File not found" in result.content
 
-    def test_read_file(self, tmp_path):
+    def test_read_file(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         f = tmp_path / "test.txt"
         f.write_text("hello world\nsecond line\n", encoding="utf-8")
         tool = FileReadTool()
@@ -33,7 +34,8 @@ class TestFileReadTool:
         assert "hello world" in result.content
         assert result.metadata["size_bytes"] > 0
 
-    def test_max_lines(self, tmp_path):
+    def test_max_lines(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         f = tmp_path / "test.txt"
         f.write_text("line1\nline2\nline3\nline4\n", encoding="utf-8")
         tool = FileReadTool()
@@ -109,7 +111,8 @@ class TestFileReadTool:
         assert "sensitive" in result.content.lower()
         assert "SECRET=foo" not in result.content
 
-    def test_allows_normal_py_files(self, tmp_path):
+    def test_allows_normal_py_files(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         f = tmp_path / "main.py"
         f.write_text("print('hello')", encoding="utf-8")
         tool = FileReadTool()

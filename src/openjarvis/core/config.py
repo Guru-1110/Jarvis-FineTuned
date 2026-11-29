@@ -1185,6 +1185,7 @@ class ServerConfig:
             "https://tauri.localhost",
         ]
     )
+    allowed_hosts: List[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -1423,9 +1424,9 @@ class ChannelConfig:
 class CapabilitiesConfig:
     """RBAC capability system settings."""
 
-    enabled: bool = False
+    enabled: bool = True
     policy_path: str = ""
-    default_deny: bool = False
+    default_deny: bool = True
 
 
 @dataclass(slots=True)
@@ -1451,8 +1452,9 @@ class SecurityConfig:
     local_engine_bypass: bool = False
     local_tool_bypass: bool = False
     profile: str = ""
-    # Directories file_read/file_write may touch; empty means unrestricted.
-    allowed_dirs: List[str] = field(default_factory=list)
+    # Directories file_read/file_write may touch; defaults to the current
+    # working directory. Set allowed_dirs = [] for unrestricted access.
+    allowed_dirs: List[str] = field(default_factory=lambda: ["."])
     vault_key_path: str = field(
         default_factory=lambda: str(get_config_dir() / ".vault_key")
     )

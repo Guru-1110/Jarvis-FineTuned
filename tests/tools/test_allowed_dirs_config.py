@@ -58,8 +58,8 @@ def test_scalar_toml_policy_is_rejected_instead_of_allowing_root(tmp_path, monke
         FileReadTool()
 
 
-def test_config_default_is_empty() -> None:
-    assert JarvisConfig().security.allowed_dirs == []
+def test_config_default_is_current_dir() -> None:
+    assert JarvisConfig().security.allowed_dirs == ["."]
 
 
 def test_config_allowed_dirs_restricts_file_read(tmp_path, monkeypatch) -> None:

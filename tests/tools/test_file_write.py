@@ -26,7 +26,8 @@ class TestFileWriteTool:
         assert result.success is False
         assert "No content" in result.content
 
-    def test_write_file(self, tmp_path):
+    def test_write_file(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         f = tmp_path / "test.txt"
         tool = FileWriteTool()
         result = tool.execute(path=str(f), content="hello world\n")
@@ -35,7 +36,8 @@ class TestFileWriteTool:
         assert result.metadata["size_bytes"] > 0
         assert result.metadata["path"] == str(f.resolve())
 
-    def test_append_mode(self, tmp_path):
+    def test_append_mode(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         f = tmp_path / "test.txt"
         f.write_text("line1\n", encoding="utf-8")
         tool = FileWriteTool()
@@ -43,7 +45,8 @@ class TestFileWriteTool:
         assert result.success is True
         assert f.read_text(encoding="utf-8") == "line1\nline2\n"
 
-    def test_create_dirs(self, tmp_path):
+    def test_create_dirs(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         f = tmp_path / "sub" / "deep" / "test.txt"
         tool = FileWriteTool()
         result = tool.execute(
@@ -54,7 +57,8 @@ class TestFileWriteTool:
         assert result.success is True
         assert f.read_text(encoding="utf-8") == "nested"
 
-    def test_create_dirs_false_missing_parent(self, tmp_path):
+    def test_create_dirs_false_missing_parent(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         f = tmp_path / "nonexistent" / "test.txt"
         tool = FileWriteTool()
         result = tool.execute(path=str(f), content="data")
@@ -127,7 +131,8 @@ class TestFileWriteTool:
         assert result.success is True
         assert f.read_text(encoding="utf-8") == "ok data"
 
-    def test_file_size_limit(self, tmp_path):
+    def test_file_size_limit(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         f = tmp_path / "big.txt"
         # 10 MB + 1 byte exceeds the limit
         big_content = "x" * (10_485_761)
@@ -136,7 +141,8 @@ class TestFileWriteTool:
         assert result.success is False
         assert "too large" in result.content.lower()
 
-    def test_write_creates_new_file(self, tmp_path):
+    def test_write_creates_new_file(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         f = tmp_path / "new_file.txt"
         assert not f.exists()
         tool = FileWriteTool()
@@ -145,7 +151,8 @@ class TestFileWriteTool:
         assert f.exists()
         assert f.read_text(encoding="utf-8") == "brand new"
 
-    def test_overwrite_existing_file(self, tmp_path):
+    def test_overwrite_existing_file(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
         f = tmp_path / "existing.txt"
         f.write_text("old content", encoding="utf-8")
         tool = FileWriteTool()

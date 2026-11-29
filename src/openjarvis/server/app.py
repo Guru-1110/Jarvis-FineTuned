@@ -171,19 +171,29 @@ def _resolve_allowed_hosts(
     allowed_hosts: list[str] | tuple[str, ...] | None,
     *,
     bind_host: str,
+    config_allowed_hosts: list[str] | tuple[str, ...] | None = None,
 ) -> list[str] | None:
     """Resolve trusted hosts for Host-header validation, or ``None`` to skip.
 
+    Precedence for extra hosts is: explicit ``allowed_hosts`` argument >
+    ``OPENJARVIS_ALLOWED_HOSTS`` environment variable >
+    ``config.server.allowed_hosts``.
+
     Loopback binds always enforce the default allowlist plus any explicit
     entries. Non-loopback or wildcard binds skip Host validation unless
-    ``allowed_hosts`` or ``OPENJARVIS_ALLOWED_HOSTS`` is set; the API key
-    is the protection there.
+    ``allowed_hosts``, ``OPENJARVIS_ALLOWED_HOSTS``, or
+    ``ServerConfig.allowed_hosts`` is set; the API key is the protection there.
     """
     if allowed_hosts is not None:
         explicit = _clean_host_entries(allowed_hosts)
     else:
         env_hosts = os.environ.get("OPENJARVIS_ALLOWED_HOSTS", "").strip()
-        explicit = _clean_host_entries(env_hosts.split(",") if env_hosts else [])
+        if env_hosts:
+            explicit = _clean_host_entries(env_hosts.split(","))
+        elif isinstance(config_allowed_hosts, (list, tuple)):
+            explicit = _clean_host_entries(config_allowed_hosts)
+        else:
+            explicit = []
 
     if _is_loopback_bind(bind_host):
         candidates = [*_DEFAULT_ALLOWED_HOSTS, *explicit]
@@ -697,27 +707,33 @@ def create_app(
     )
 
     resolved_bind_host = bind_host.strip() if isinstance(bind_host, str) else ""
-    if not resolved_bind_host:
-        cfg_for_host = config
-        if cfg_for_host is None:
-            try:
-                from openjarvis.core.config import load_config
+    cfg_for_host = config
+    env_hosts_set = bool(os.environ.get("OPENJARVIS_ALLOWED_HOSTS", "").strip())
+    if cfg_for_host is None and (
+        not resolved_bind_host or (allowed_hosts is None and not env_hosts_set)
+    ):
+        try:
+            from openjarvis.core.config import load_config
 
-                cfg_for_host = load_config()
-            except Exception as exc:
-                logger.warning(
-                    "Failed to load config while resolving bind host (%s); "
-                    "defaulting host validation to loopback",
-                    type(exc).__name__,
-                )
-                cfg_for_host = None
-        server_cfg = getattr(cfg_for_host, "server", None)
+            cfg_for_host = load_config()
+        except Exception as exc:
+            logger.warning(
+                "Failed to load config while resolving bind host (%s); "
+                "defaulting host validation to loopback",
+                type(exc).__name__,
+            )
+            cfg_for_host = None
+    server_cfg = getattr(cfg_for_host, "server", None)
+    if not resolved_bind_host:
         cfg_host = getattr(server_cfg, "host", "")
         if isinstance(cfg_host, str):
             resolved_bind_host = cfg_host.strip()
+    cfg_allowed_hosts = getattr(server_cfg, "allowed_hosts", None)
 
     _allowed_hosts = _resolve_allowed_hosts(
-        allowed_hosts, bind_host=resolved_bind_host
+        allowed_hosts,
+        bind_host=resolved_bind_host,
+        config_allowed_hosts=cfg_allowed_hosts,
     )
     if _allowed_hosts is not None:
         app.add_middleware(
