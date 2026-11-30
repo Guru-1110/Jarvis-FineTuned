@@ -74,10 +74,14 @@ class TestRLMReplSecurity:
 
     def test_safe_modules_available(self):
         repl = RLMRepl()
-        # json, re, math should be pre-injected
+        # Safe pre-injected modules live in the isolated worker and become
+        # inspectable once execution starts; `re` was removed under F7/F8.
+        output = repl.execute("print(json.dumps({'ok': 1}), math.sqrt(9))")
+        assert '{"ok": 1} 3.0' in output
         assert repl.get_variable("json") is not None
-        assert repl.get_variable("re") is not None
         assert repl.get_variable("math") is not None
+        assert "not allowed" in repl.execute("import re")
+        repl.close()
 
     def test_safe_module_usage(self):
         repl = RLMRepl()

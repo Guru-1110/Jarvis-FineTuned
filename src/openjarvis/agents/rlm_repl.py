@@ -1,48 +1,69 @@
 """Sandboxed REPL environment for the RLM agent.
 
-Provides a persistent Python namespace with injected helper functions
-(``llm_query``, ``llm_batch``, ``FINAL``, ``FINAL_VAR``) that the RLM
-agent's generated code uses to decompose context and make recursive
-sub-LM calls.
+Provides a persistent Python namespace with host-bridged helper functions
+(``llm_query``, ``llm_batch``, ``tool_call``, ``FINAL``, ``FINAL_VAR``)
+that the RLM agent's generated code uses to decompose context and invoke
+OpenJarvis tools across an isolated worker subprocess.
+
+Security model and honest limitations (defense-in-depth):
+
+1. **Capability gate (F5):** When driven by :class:`RLMAgent`, ``rlm_repl``
+   and any invoked tools execute through :class:`ToolExecutor` under
+   ``CapabilityPolicy`` (``code:execute`` and each tool's required
+   capability are denied by default). The worker never holds live host
+   callback or ``ToolExecutor`` references.
+2. **AST structural allowlist validation:** Every snippet is validated via
+   :func:`openjarvis.tools._repl_worker.validate_repl_code` (sharing
+   :func:`openjarvis.tools.code_interpreter._validate_ast`) before any worker
+   session is spawned.
+3. **Isolated worker subprocess & bounded IPC bridge:** Code runs inside a
+   dedicated ``python -I -B -S`` worker with sanitized environment, empty
+   temporary ``cwd``, restricted builtins, ``ModuleType``-stripped safe
+   modules, stdout/stderr pipe isolation, POSIX memory/file limits, and
+   host-enforced IPC payload-size, callback-count, and timeout tree kills.
+4. **Honest boundary limitation on Windows:** This is defense-in-depth, NOT
+   a hard OS/VM security boundary on Windows (where POSIX ``setrlimit`` is
+   unavailable and the worker still runs under the invoking user's OS
+   account). Untrusted multi-tenant workloads require a container or OS
+   sandbox boundary such as ``code_interpreter_docker`` / ``ContainerRunner``.
 """
 
 from __future__ import annotations
 
-import io
-from contextlib import redirect_stderr, redirect_stdout
+import json
+import os  # noqa: F401 - parity for Windows/POSIX test patching
+import subprocess  # noqa: F401 - parity for Popen test spying
+import threading
+import time
+import uuid
 from typing import Any, Callable, Dict, List, Optional
 
-# Safe stdlib modules pre-injected into the REPL namespace
-_SAFE_MODULES = [
-    "json",
-    "re",
-    "math",
-    "collections",
-    "itertools",
-    "functools",
-    "textwrap",
-    "string",
-    "copy",
-    "datetime",
-]
+from openjarvis.tools._repl_worker import (
+    DEFAULT_MAX_CALLBACKS,
+    DEFAULT_MAX_IPC_BYTES,
+    REPL_BLOCKED_LOAD_NAMES,
+    REPL_BLOCKED_NAMES,
+    RLM_SAFE_MODULES,
+    ReplWorkerManager,
+    UnsafeCodeError,
+    validate_repl_code,
+)
 
-# Patterns blocked for security
-_BLOCKED_PATTERNS = [
-    "os.system",
-    "os.popen",
-    "subprocess",
-    "shutil.rmtree",
-    "__import__",
-    "open(",
-    "ctypes",
-    "socket",
-    "http.client",
-    "urllib",
-]
+# Pre-injected safe stdlib modules matching F7's security audit.
+# Removed relative to the legacy list:
+# - string: string.Formatter.get_field allows arbitrary string attr lookups
+# - re / textwrap: re exposes re.enum -> re.enum.sys and re.enum.bltns
+# - copy: exposes copy.types and copy.weakref
+# - functools: imports types.GenericAlias, _thread, and collections.namedtuple
+_SAFE_MODULES: tuple[str, ...] = tuple(sorted(RLM_SAFE_MODULES))
+
+_RESERVED_CALLBACK_NAMES = frozenset(
+    {"answer", "FINAL", "FINAL_VAR", "tool_call", *RLM_SAFE_MODULES}
+)
 
 
 class RLMRepl:
-    """Sandboxed Python REPL with persistent namespace for the RLM agent.
+    """Isolated persistent Python REPL for the RLM agent.
 
     Parameters
     ----------
@@ -50,8 +71,21 @@ class RLMRepl:
         Callback invoked when REPL code calls ``llm_query(prompt)``.
     llm_batch_fn:
         Callback invoked when REPL code calls ``llm_batch(prompts)``.
+    tool_call_fn:
+        Host dispatcher for ``tool_call(...)`` and tool wrappers. Should route
+        through ``ToolExecutor`` so F5 capability/taint/rate gates apply.
+    tool_arg_names:
+        Mapping of tool names to their primary positional argument name.
     max_output_chars:
-        Maximum characters captured from stdout per execution.
+        Maximum characters returned per execution.
+    timeout:
+        Maximum wall-clock seconds per ``execute()`` call (including callbacks).
+    max_sessions:
+        Maximum concurrent sessions when explicit ``session_id`` values are used.
+    max_ipc_bytes:
+        Maximum bytes allowed for a single IPC JSON frame.
+    max_callback_calls:
+        Maximum host callback invocations allowed per ``execute()`` call.
     """
 
     def __init__(
@@ -62,186 +96,299 @@ class RLMRepl:
         tool_arg_names: Optional[Dict[str, Optional[str]]] = None,
         *,
         max_output_chars: int = 10000,
+        timeout: float = 30.0,
+        max_sessions: int = 16,
+        max_ipc_bytes: int = DEFAULT_MAX_IPC_BYTES,
+        max_callback_calls: int = DEFAULT_MAX_CALLBACKS,
     ) -> None:
         self._max_output_chars = max_output_chars
+        self._timeout = timeout
+        self._max_sessions = max_sessions
+        self._max_ipc_bytes = max_ipc_bytes
+        self._max_callback_calls = max_callback_calls
+
+        self._llm_query_fn = llm_query_fn
+        self._llm_batch_fn = llm_batch_fn
+        self._tool_call_fn = tool_call_fn
+        self._tool_arg_names = dict(tool_arg_names or {})
+
+        self._default_session_id = f"rlm-{uuid.uuid4()}"
+        self._manager = ReplWorkerManager(
+            timeout=timeout,
+            max_sessions=max_sessions,
+            allowed_imports=RLM_SAFE_MODULES,
+            preload_modules=_SAFE_MODULES,
+            expression_repr=False,
+            rlm_mode=True,
+            max_ipc_bytes=max_ipc_bytes,
+            max_callback_calls=max_callback_calls,
+        )
+        self._sessions = self._manager._sessions
+        self._state_lock = threading.Lock()
+
+        # Host-side callback registry (never placed inside the worker).
+        self._callbacks: Dict[str, Callable[..., Any]] = {}
+        if llm_query_fn is not None:
+            self._callbacks["llm_query"] = self._invoke_llm_query
+        if llm_batch_fn is not None:
+            self._callbacks["llm_batch"] = self._invoke_llm_batch
+        if tool_call_fn is not None:
+            self._callbacks["tool_call"] = self._invoke_tool_call
+
+        # Pending JSON-safe host variables synced into newly spawned or dirty sessions.
+        self._vars: Dict[str, Any] = {}
+        self._synced_sids: set[str] = set()
+        self._dirty_vars: Dict[str, Any] = {}
+        self._dirty_callbacks: set[str] = set()
+
         self._terminated = False
         self._final_value: Any = None
-        self._tool_call_fn = tool_call_fn
+        self._answer_ready = False
+        self._answer_value: Any = None
 
-        # Build namespace
-        self._namespace: Dict[str, Any] = {}
+    # ------------------------------------------------------------------
+    # Host-validated callback adapters
+    # ------------------------------------------------------------------
 
-        # Inject safe stdlib modules
-        for mod_name in _SAFE_MODULES:
-            try:
-                import importlib
+    def _invoke_llm_query(self, prompt: Any) -> str:
+        if self._llm_query_fn is None:
+            raise RuntimeError("llm_query is not available in this REPL")
+        if not isinstance(prompt, str):
+            raise TypeError("llm_query prompt must be a str")
+        if len(prompt.encode("utf-8", errors="replace")) > self._max_ipc_bytes:
+            raise ValueError("llm_query prompt exceeds maximum payload size")
+        return self._llm_query_fn(prompt)
 
-                self._namespace[mod_name] = importlib.import_module(mod_name)
-            except ImportError:
-                pass
+    def _invoke_llm_batch(self, prompts: Any) -> List[str]:
+        if self._llm_batch_fn is None:
+            raise RuntimeError("llm_batch is not available in this REPL")
+        if not isinstance(prompts, list) or not all(
+            isinstance(p, str) for p in prompts
+        ):
+            raise TypeError("llm_batch prompts must be a list of strings")
+        return self._llm_batch_fn(prompts)
 
-        # answer dict — code can set answer["ready"] = True, answer["value"] = ...
-        self._namespace["answer"] = {"ready": False, "value": None}
-
-        # Inject FINAL / FINAL_VAR
-        self._namespace["FINAL"] = self._final
-        self._namespace["FINAL_VAR"] = self._final_var
-
-        # Inject llm_query / llm_batch
-        if llm_query_fn is not None:
-            self._namespace["llm_query"] = llm_query_fn
-        if llm_batch_fn is not None:
-            self._namespace["llm_batch"] = llm_batch_fn
-        if tool_call_fn is not None:
-            self._namespace["tool_call"] = self._tool_call
-
-            # Expose each tool as a direct Python helper (e.g.
-            # file_read(path="...")) so the model does not need to invent
-            # pseudo-tool syntax or fall back to blocked file I/O.
-            for tool_name, primary_arg in (tool_arg_names or {}).items():
-                self._namespace[tool_name] = self._make_tool_wrapper(
-                    tool_name,
-                    primary_arg,
-                )
+    def _invoke_tool_call(self, tool_name: Any, params: Any) -> str:
+        if self._tool_call_fn is None:
+            raise RuntimeError("tool_call is not available in this REPL")
+        if not isinstance(tool_name, str) or not tool_name.strip():
+            raise TypeError("tool_call name must be a non-empty string")
+        if not isinstance(params, dict):
+            raise TypeError("tool_call params must be a dict")
+        return self._tool_call_fn(tool_name, params)
 
     # ------------------------------------------------------------------
     # Termination helpers
     # ------------------------------------------------------------------
 
-    def _final(self, value: Any) -> None:
-        """Mark the REPL as terminated with a final answer."""
-        self._terminated = True
-        self._final_value = value
-
-    def _final_var(self, var_name: str) -> None:
-        """Mark the REPL as terminated, using a namespace variable as the answer."""
-        value = self._namespace.get(var_name)
-        self._terminated = True
-        self._final_value = value
-
     @property
     def is_terminated(self) -> bool:
-        """Check if FINAL/FINAL_VAR was called or answer["ready"] is True."""
-        if self._terminated:
-            return True
-        answer = self._namespace.get("answer", {})
-        if isinstance(answer, dict) and answer.get("ready"):
-            return True
-        return False
+        """Check if FINAL/FINAL_VAR was called or answer['ready'] is True."""
+        return bool(self._terminated or self._answer_ready)
 
     @property
     def final_answer(self) -> Any:
         """Return the termination value."""
         if self._terminated:
             return self._final_value
-        answer = self._namespace.get("answer", {})
-        if isinstance(answer, dict) and answer.get("ready"):
-            return answer.get("value")
+        if self._answer_ready:
+            return self._answer_value
         return None
 
     # ------------------------------------------------------------------
-    # Execution
+    # Validation & execution
     # ------------------------------------------------------------------
-
-    def _tool_call(self, tool_name: str, *args: Any, **kwargs: Any) -> str:
-        """Execute an injected OpenJarvis tool from within the REPL.
-
-        Supported forms:
-        - ``tool_call("file_read", {"path": "foo.txt"})``
-        - ``tool_call("file_read", path="foo.txt")``
-        """
-        if self._tool_call_fn is None:
-            raise RuntimeError("tool_call is not available in this REPL")
-
-        if args:
-            if len(args) != 1 or kwargs:
-                raise TypeError(
-                    "tool_call expects either a single dict argument or keyword args"
-                )
-            if not isinstance(args[0], dict):
-                raise TypeError("tool_call positional argument must be a dict")
-            params = dict(args[0])
-        else:
-            params = dict(kwargs)
-
-        return self._tool_call_fn(tool_name, params)
-
-    def _make_tool_wrapper(
-        self,
-        tool_name: str,
-        primary_arg: Optional[str],
-    ) -> Callable[..., str]:
-        """Return a Python helper that dispatches to ``tool_call``."""
-
-        def _wrapper(*args: Any, **kwargs: Any) -> str:
-            if kwargs:
-                params = dict(kwargs)
-            elif len(args) == 1 and primary_arg is not None:
-                params = {primary_arg: args[0]}
-            elif len(args) == 1 and isinstance(args[0], dict):
-                params = dict(args[0])
-            elif not args:
-                params = {}
-            else:
-                message = (
-                    f"{tool_name} expects keyword args or a single "
-                    f"{primary_arg!r} argument"
-                )
-                raise TypeError(message)
-            return self._tool_call(tool_name, params)
-
-        _wrapper.__name__ = tool_name
-        return _wrapper
 
     def security_check(self, code: str) -> Optional[str]:
-        """Check code for dangerous patterns. Returns error message or None."""
-        for pattern in _BLOCKED_PATTERNS:
-            if pattern in code:
-                return f"Blocked: code contains prohibited pattern '{pattern}'"
+        """Validate *code* with AST allowlist checks. Returns error or None."""
+        try:
+            validate_repl_code(
+                code,
+                allowed_imports=RLM_SAFE_MODULES,
+                extra_blocked_names=REPL_BLOCKED_NAMES,
+                extra_blocked_load_names=REPL_BLOCKED_LOAD_NAMES,
+            )
+        except SyntaxError as exc:
+            return f"SyntaxError: {exc}"
+        except UnsafeCodeError as exc:
+            return f"Blocked by code validation: {exc}"
         return None
 
-    def execute(self, code: str) -> str:
-        """Execute *code* in the persistent namespace and return captured stdout.
+    def _ensure_synced(self, sid: str, session: Any) -> None:
+        with self._state_lock:
+            is_fresh = sid not in self._synced_sids or session.execution_count == 0
+            if is_fresh:
+                vars_payload = dict(self._vars)
+                cb_names = [
+                    name
+                    for name in self._callbacks
+                    if name not in {"llm_query", "llm_batch", "tool_call"}
+                ]
+                if "llm_query" in self._callbacks:
+                    cb_names.append("llm_query")
+                if "llm_batch" in self._callbacks:
+                    cb_names.append("llm_batch")
+                tool_wrappers = (
+                    dict(self._tool_arg_names) if self._tool_call_fn is not None else {}
+                )
+                has_tool_call = self._tool_call_fn is not None
+            else:
+                vars_payload = dict(self._dirty_vars)
+                cb_names = sorted(self._dirty_callbacks)
+                tool_wrappers = {}
+                has_tool_call = self._tool_call_fn is not None
 
-        Raises are caught and returned as error strings.
-        """
-        # Security check
+        if is_fresh or vars_payload or cb_names:
+            self._manager.sync_session(
+                session,
+                vars_map=vars_payload,
+                callbacks=cb_names,
+                has_tool_call=has_tool_call,
+                tool_wrappers=tool_wrappers,
+            )
+            with self._state_lock:
+                self._synced_sids.add(sid)
+                self._dirty_vars.clear()
+                self._dirty_callbacks.clear()
+
+    def execute(
+        self,
+        code: str,
+        *,
+        session_id: Optional[str] = None,
+        reset: bool = False,
+    ) -> str:
+        """Execute *code* in the isolated worker and return captured output."""
         violation = self.security_check(code)
         if violation is not None:
+            if violation.startswith("SyntaxError:"):
+                return violation
             return f"Error: {violation}"
 
-        stdout_buf = io.StringIO()
-        stderr_buf = io.StringIO()
+        if not code or not code.strip():
+            return ""
+
+        sid = session_id or self._default_session_id
+        if reset:
+            with self._state_lock:
+                self._synced_sids.discard(sid)
+                if sid == self._default_session_id:
+                    self._terminated = False
+                    self._final_value = None
+                    self._answer_ready = False
+                    self._answer_value = None
 
         try:
-            with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
-                exec(code, self._namespace)  # noqa: S102
+            session = self._manager.resolve_session(sid, reset=reset)
+            self._ensure_synced(session.session_id, session)
         except Exception as exc:
-            error_msg = f"{type(exc).__name__}: {exc}"
-            return error_msg
+            return f"Error: REPL worker error: {exc}"
 
-        output = stdout_buf.getvalue()
-        err_output = stderr_buf.getvalue()
-        if err_output:
-            output += ("\n" if output else "") + err_output
+        outcome = self._manager.exec_code(
+            session,
+            code,
+            callbacks=self._callbacks,
+        )
 
-        # Truncate if needed
+        session.last_used = time.time()
+        session.execution_count += 1
+        if outcome.timed_out or session.process.poll() is not None:
+            self._manager.close_session(session.session_id, immediate=outcome.timed_out)
+            with self._state_lock:
+                self._synced_sids.discard(session.session_id)
+
+        self._terminated = outcome.terminated
+        self._final_value = outcome.final_value
+        self._answer_ready = outcome.answer_ready
+        self._answer_value = outcome.answer_value
+
+        output = outcome.output
+        if (
+            not outcome.success
+            and outcome.fatal_error
+            and not output.startswith("Error:")
+        ):
+            output = f"Error: {output}"
+
         if len(output) > self._max_output_chars:
             output = output[: self._max_output_chars] + "\n... (output truncated)"
 
         return output
 
     # ------------------------------------------------------------------
-    # Namespace access
+    # Lifecycle & namespace access
     # ------------------------------------------------------------------
 
+    def reset(self, session_id: Optional[str] = None) -> None:
+        """Terminate and clear the worker session without deleting host config."""
+        sid = session_id or self._default_session_id
+        self._manager.close_session(sid, immediate=True)
+        with self._state_lock:
+            self._synced_sids.discard(sid)
+            if sid == self._default_session_id:
+                self._terminated = False
+                self._final_value = None
+                self._answer_ready = False
+                self._answer_value = None
+
+    def close(self) -> None:
+        """Terminate all worker subprocesses and clean temp directories."""
+        self._manager.close()
+        with self._state_lock:
+            self._synced_sids.clear()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
     def set_variable(self, name: str, value: Any) -> None:
-        """Set a variable in the REPL namespace."""
-        self._namespace[name] = value
+        """Register a JSON-safe variable or host callback in the REPL namespace."""
+        if not isinstance(name, str) or not name.isidentifier() or name.startswith("_"):
+            raise ValueError(f"Invalid REPL variable name: {name!r}")
 
-    def get_variable(self, name: str) -> Any:
-        """Get a variable from the REPL namespace."""
-        return self._namespace.get(name)
+        if callable(value):
+            if name in _RESERVED_CALLBACK_NAMES:
+                raise ValueError(f"Cannot overwrite reserved REPL symbol: {name!r}")
+            with self._state_lock:
+                self._callbacks[name] = value
+                self._dirty_callbacks.add(name)
+            return
+
+        try:
+            encoded = json.dumps(value, ensure_ascii=True)
+        except TypeError as exc:
+            raise TypeError(
+                f"REPL variable '{name}' must be JSON-serializable or callable."
+            ) from exc
+        if len(encoded) + 1 > self._max_ipc_bytes:
+            raise ValueError(
+                f"REPL variable '{name}' exceeds max IPC size "
+                f"({self._max_ipc_bytes} bytes)."
+            )
+
+        with self._state_lock:
+            self._vars[name] = json.loads(encoded)
+            self._dirty_vars[name] = self._vars[name]
+
+    def get_variable(self, name: str, *, session_id: Optional[str] = None) -> Any:
+        """Return *name* from the active worker namespace (or pending host vars)."""
+        sid = session_id or self._default_session_id
+        session = self._sessions.get(sid)
+        if session is not None and session.process.poll() is None:
+            found, val = self._manager.get_variable(session, name)
+            if found:
+                return val
+            return None
+        with self._state_lock:
+            if name in self._vars:
+                return self._vars[name]
+            if name == "answer" and (
+                self._answer_ready or self._answer_value is not None
+            ):
+                return {"ready": self._answer_ready, "value": self._answer_value}
+        return None
 
 
-__all__ = ["RLMRepl"]
+__all__ = ["RLMRepl", "_SAFE_MODULES"]

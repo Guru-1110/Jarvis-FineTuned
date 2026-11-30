@@ -55,8 +55,7 @@ RLM_SYSTEM_PROMPT = (
     '`answer["ready"] = True` to terminate.\n\n'
     "{tool_section}"
     "## Available Modules\n\n"
-    "json, re, math, collections, itertools, functools, "
-    "textwrap, string, copy, datetime\n\n"
+    "json, math, collections, itertools, datetime\n\n"
     "## Context Variable\n\n"
     "The input context (if any) is stored in the variable "
     "`context`. You can inspect it, slice it, or decompose it "
@@ -280,77 +279,80 @@ class RLMAgent(ToolUsingAgent):
             "total_tokens": 0,
         }
 
-        for _turn in range(self._max_turns):
-            turns += 1
+        try:
+            for _turn in range(self._max_turns):
+                turns += 1
 
-            result = self._generate(messages)
-            usage = result.get("usage", {})
-            for k in total_usage:
-                total_usage[k] += usage.get(k, 0)
-            content = result.get("content", "")
+                result = self._generate(messages)
+                usage = result.get("usage", {})
+                for k in total_usage:
+                    total_usage[k] += usage.get(k, 0)
+                content = result.get("content", "")
 
-            # Strip <think> tags
-            content = self._strip_think_tags(content)
+                # Strip <think> tags
+                content = self._strip_think_tags(content)
 
-            # Extract code block
-            code = self._extract_code(content)
+                # Extract code block
+                code = self._extract_code(content)
 
-            # No code block -> return content as final answer
-            if code is None:
-                self._emit_turn_end(turns=turns)
-                return AgentResult(
-                    content=content,
-                    tool_results=all_tool_results,
-                    turns=turns,
-                    metadata=total_usage,
+                # No code block -> return content as final answer
+                if code is None:
+                    self._emit_turn_end(turns=turns)
+                    return AgentResult(
+                        content=content,
+                        tool_results=all_tool_results,
+                        turns=turns,
+                        metadata=total_usage,
+                    )
+
+                # Execute code in REPL
+                repl_result = repl_executor.execute(
+                    ToolCall(
+                        id=f"rlm-repl-{turns}",
+                        name="rlm_repl",
+                        arguments=json.dumps({"code": code}),
+                    )
                 )
+                output = repl_result.content
 
-            # Execute code in REPL
-            repl_result = repl_executor.execute(
-                ToolCall(
-                    id=f"rlm-repl-{turns}",
-                    name="rlm_repl",
-                    arguments=json.dumps({"code": code}),
+                if self._repl_tool_results:
+                    all_tool_results.extend(self._repl_tool_results)
+                    self._repl_tool_results = []
+
+                # Record the capability/rate/audit-gated REPL result.
+                all_tool_results.append(repl_result)
+
+                # Check for termination
+                if repl.is_terminated:
+                    final = repl.final_answer
+                    final_str = str(final) if final is not None else ""
+                    self._emit_turn_end(turns=turns)
+                    return AgentResult(
+                        content=final_str,
+                        tool_results=all_tool_results,
+                        turns=turns,
+                        metadata=total_usage,
+                    )
+
+                # Feed output back as user message
+                messages.append(Message(role=Role.ASSISTANT, content=content))
+                feedback = (
+                    f"REPL Output: {output}" if output else "REPL Output: (no output)"
                 )
+                messages.append(Message(role=Role.USER, content=feedback))
+
+            # Max turns exceeded -- check answer dict for partial result
+            answer = repl.get_variable("answer")
+            if isinstance(answer, dict) and answer.get("value") is not None:
+                final_content = str(answer["value"])
+            else:
+                final_content = ""
+
+            return self._max_turns_result(
+                all_tool_results, turns, content=final_content, metadata=total_usage
             )
-            output = repl_result.content
-
-            if self._repl_tool_results:
-                all_tool_results.extend(self._repl_tool_results)
-                self._repl_tool_results = []
-
-            # Record the capability/rate/audit-gated REPL result.
-            all_tool_results.append(repl_result)
-
-            # Check for termination
-            if repl.is_terminated:
-                final = repl.final_answer
-                final_str = str(final) if final is not None else ""
-                self._emit_turn_end(turns=turns)
-                return AgentResult(
-                    content=final_str,
-                    tool_results=all_tool_results,
-                    turns=turns,
-                    metadata=total_usage,
-                )
-
-            # Feed output back as user message
-            messages.append(Message(role=Role.ASSISTANT, content=content))
-            feedback = (
-                f"REPL Output: {output}" if output else "REPL Output: (no output)"
-            )
-            messages.append(Message(role=Role.USER, content=feedback))
-
-        # Max turns exceeded -- check answer dict for partial result
-        answer = repl.get_variable("answer")
-        if isinstance(answer, dict) and answer.get("value") is not None:
-            final_content = str(answer["value"])
-        else:
-            final_content = ""
-
-        return self._max_turns_result(
-            all_tool_results, turns, content=final_content, metadata=total_usage
-        )
+        finally:
+            repl.close()
 
     # ------------------------------------------------------------------
     # Sub-LM callbacks
