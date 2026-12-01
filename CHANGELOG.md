@@ -110,6 +110,31 @@ the offer silently did nothing.
 
 ### Security
 
+**AST-validated, subprocess-isolated Python REPL (`tools/repl.py`, F7).**
+Replaced the substring `_BLOCKED_PATTERNS` blocklist and in-process `eval`/`exec`
+with structural AST allowlist validation (`validate_repl_code` / `_validate_ast`
+in `tools/code_interpreter.py`) and lazily spawned, per-session isolated worker
+subprocesses (`python -I -B -S`). Workers run with a sanitized environment,
+empty temporary `cwd`, restricted builtins, `ModuleType` attribute stripping on
+safe imports, POSIX memory/file limits (`RLIMIT_AS`, `RLIMIT_FSIZE=0`), and
+Windows `taskkill /T /F` / POSIX `os.killpg` process-tree cleanup on timeout,
+reset, LRU eviction, or `close()`. On Windows this is defense-in-depth alongside
+F5 `code:execute` gating rather than an OS container boundary.
+
+**Hardened RLM agent REPL and IPC callback bridge (`agents/rlm_repl.py`,
+`tools/_repl_worker.py`, F8).** Extracted shared worker lifecycle and validation
+into `tools/_repl_worker.py` (`ReplWorkerManager`), removed in-process `exec`
+and `_BLOCKED_PATTERNS` from `RLMRepl`, and replaced injected host callbacks
+with a bounded JSON IPC bridge (`max_ipc_bytes`, `max_callback_calls`) so
+worker code never holds live host objects and `tool_call` remains routed through
+`ToolExecutor` and F5 `CapabilityPolicy`.
+
+**Interactive confirmation required for Python code execution.** Set
+`requires_confirmation=True` on `ReplTool`, `CodeInterpreterTool`, and
+`_RLMReplTool` specs so code-execution tools fail closed without an interactive
+confirmation callback, matching `ShellExecTool`, and threaded `RLMAgent`'s
+`interactive`/`confirm_callback` into its internal `repl_executor`.
+
 **WebSocket API keys no longer appear in request URLs.** Browser clients now
 send a marked, base64url-encoded credential through
 `Sec-WebSocket-Protocol`; programmatic clients can continue to use an
@@ -120,6 +145,25 @@ credential safe for WebSocket protocol syntax and does not encrypt it, so use
 The former `?token=<key>` WebSocket authentication path is no longer accepted.
 Custom browser clients must migrate to the `openjarvis.auth.v1` subprotocol
 format documented in the API server guide.
+
+### Breaking Changes
+
+- **Removed safe-import modules in `ReplTool` (`_SAFE_IMPORT_MODULES`, 14
+  removed, 14 retained):** `calendar`, `copy`, `csv`, `dataclasses`, `enum`,
+  `fractions`, `functools`, `operator`, `pprint`, `re`, `statistics`, `string`,
+  `textwrap`, and `typing` can no longer be imported in REPL sessions because they
+  expose reflection helpers (`operator.attrgetter`, `string.Formatter`) or
+  public stdlib/builtin/frame links (`sys`, `bltns`, `inspect`, `types`,
+  `re.enum`). Retained: `abc`, `array`, `bisect`, `cmath`, `collections`,
+  `datetime`, `decimal`, `heapq`, `itertools`, `json`, `math`, `numbers`,
+  `random`, and `time`.
+- **Removed pre-injected modules in `RLMRepl` (`_SAFE_MODULES`, 5 removed, 5
+  retained):** `copy`, `functools`, `re`, `string`, and `textwrap` were removed
+  for the same reasons; `collections`, `datetime`, `itertools`, `json`, and
+  `math` remain pre-injected, with `ModuleType` attributes stripped.
+- **Confirmation required for code-execution tools:** `ReplTool`,
+  `CodeInterpreterTool`, and `_RLMReplTool` now require `interactive=True` and a
+  `confirm_callback` when invoked via `ToolExecutor` (including `RLMAgent`).
 
 ## [1.0.2] - 2026-05-24
 

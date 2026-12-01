@@ -289,6 +289,10 @@ class TestF8CapabilityGates:
             }
         ]
 
+        from openjarvis.agents.rlm import _RLMReplTool
+
+        assert _RLMReplTool(rlm_repl_mod.RLMRepl()).spec.requires_confirmation is True
+
         agent = RLMAgent(
             engine,
             "m",
@@ -296,6 +300,8 @@ class TestF8CapabilityGates:
             bus=bus,
             capability_policy=policy,
             agent_id="rlm-limited",
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
         )
         denied_result = agent.run("read secret")
         assert "file:read" in denied_result.content

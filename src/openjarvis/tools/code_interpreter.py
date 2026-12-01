@@ -168,6 +168,7 @@ class CodeInterpreterTool(BaseTool):
                 "required": ["code"],
             },
             category="code",
+            requires_confirmation=True,
             metadata={"structured_allow_object_text": True},
         )
 

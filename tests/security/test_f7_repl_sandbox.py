@@ -157,9 +157,9 @@ class TestF7ReplAstHardening:
 
 
 class TestF7ProcessIsolationAndLifecycle:
-    def test_constructor_is_lazy_and_preserves_requires_confirmation_false(
-        self, monkeypatch
-    ):
+    def test_constructor_is_lazy_and_requires_confirmation_true(self, monkeypatch):
+        from openjarvis.tools.code_interpreter import CodeInterpreterTool
+
         popen_calls = 0
 
         def _spy_popen(*args, **kwargs):  # pragma: no cover - should not run
@@ -170,7 +170,8 @@ class TestF7ProcessIsolationAndLifecycle:
         monkeypatch.setattr(repl_mod.subprocess, "Popen", _spy_popen)
         tool = ReplTool()
         assert tool._sessions == {}
-        assert tool.spec.requires_confirmation is False
+        assert tool.spec.requires_confirmation is True
+        assert CodeInterpreterTool().spec.requires_confirmation is True
         assert popen_calls == 0
 
     def test_runs_in_isolated_child_process_with_sanitized_env_and_temp_cwd(
@@ -355,10 +356,25 @@ class TestF7FreshUserCapabilityGate:
         assert "code:execute" in denied.content
         assert repl._sessions == {}
 
-        fail_on_spawn = False
+        fail_on_spawn = True
         sec.capability_policy.grant("fresh-user", "code:execute")
-        allowed = executor.execute(
+        unconfirmed = executor.execute(
             ToolCall(id="2", name="repl", arguments='{"code": "1 + 1"}')
+        )
+        assert not unconfirmed.success
+        assert "requires confirmation" in unconfirmed.content
+        assert repl._sessions == {}
+
+        fail_on_spawn = False
+        interactive_executor = ToolExecutor(
+            [repl],
+            capability_policy=sec.capability_policy,
+            agent_id="fresh-user",
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
+        allowed = interactive_executor.execute(
+            ToolCall(id="3", name="repl", arguments='{"code": "1 + 1"}')
         )
         assert allowed.success
         assert "2" in allowed.content

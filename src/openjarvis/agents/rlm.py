@@ -113,6 +113,7 @@ class _RLMReplTool(BaseTool):
                 "properties": {"code": {"type": "string"}},
                 "required": ["code"],
             },
+            requires_confirmation=True,
             required_capabilities=["code:execute"],
             timeout_seconds=60.0,
         )
@@ -185,6 +186,8 @@ class RLMAgent(ToolUsingAgent):
         self._runtime_capability_policy = capability_policy
         self._runtime_rate_limiter = rate_limiter
         self._runtime_agent_id = agent_id or self.agent_id
+        self._runtime_interactive = interactive
+        self._runtime_confirm_callback = confirm_callback
         # Override executor: RLM only creates one if tools are provided
         if not self._tools:
             self._executor = None  # type: ignore[assignment]
@@ -248,6 +251,8 @@ class RLMAgent(ToolUsingAgent):
             capability_policy=self._runtime_capability_policy,
             rate_limiter=self._runtime_rate_limiter,
             agent_id=self._runtime_agent_id,
+            interactive=self._runtime_interactive,
+            confirm_callback=self._runtime_confirm_callback,
         )
 
         # Resolve context and inject into REPL
