@@ -26,7 +26,7 @@ from typing import Any
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
-from openjarvis.tools._stubs import BaseTool, ToolSpec
+from openjarvis.tools._stubs import BaseTool, ToolSpec, UnsafeCodeError
 
 # Keep the supported import surface deliberately small. A denylist is not
 # sufficient here: otherwise an apparently harmless module can re-export a
@@ -54,10 +54,6 @@ _BLOCKED_NAMES = frozenset(
         "help",
     }
 )
-
-
-class UnsafeCodeError(ValueError):
-    """Raised when submitted code fails AST validation."""
 
 
 def _validate_ast(

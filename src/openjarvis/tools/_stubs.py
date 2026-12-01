@@ -28,6 +28,14 @@ _MAX_PENDING_TOOL_CALLS = 8
 _STOP_WORKER = object()
 
 
+class UnsafeCodeError(ValueError):
+    """Raised when submitted code fails AST validation.
+
+    Defined in reload-exempt ``openjarvis.tools._stubs`` so exception identity
+    remains stable across ``importlib.reload`` of tool modules.
+    """
+
+
 class _BoundedToolRunner:
     """Run tools on a process-wide, bounded set of daemon workers.
 
@@ -662,4 +670,10 @@ def build_tool_descriptions(
     return "\n\n".join(sections)
 
 
-__all__ = ["BaseTool", "ToolExecutor", "ToolSpec", "build_tool_descriptions"]
+__all__ = [
+    "BaseTool",
+    "ToolExecutor",
+    "ToolSpec",
+    "UnsafeCodeError",
+    "build_tool_descriptions",
+]

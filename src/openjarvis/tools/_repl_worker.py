@@ -653,8 +653,16 @@ class WorkerExecOutcome:
     answer_value: Any = None
 
 
-_LIVE_MANAGERS: weakref.WeakSet[ReplWorkerManager] = weakref.WeakSet()
-_LIVE_MANAGERS_LOCK = threading.Lock()
+_existing_managers = globals().get("_LIVE_MANAGERS")
+_LIVE_MANAGERS: weakref.WeakSet[ReplWorkerManager] = (
+    _existing_managers
+    if isinstance(_existing_managers, weakref.WeakSet)
+    else weakref.WeakSet()
+)
+_existing_managers_lock = globals().get("_LIVE_MANAGERS_LOCK")
+_LIVE_MANAGERS_LOCK = (
+    _existing_managers_lock if _existing_managers_lock is not None else threading.Lock()
+)
 
 
 def _close_all_managers() -> None:
@@ -664,7 +672,9 @@ def _close_all_managers() -> None:
         mgr.close()
 
 
-atexit.register(_close_all_managers)
+if not globals().get("_ATEXIT_REGISTERED"):
+    atexit.register(_close_all_managers)
+    _ATEXIT_REGISTERED = True
 
 
 class ReplWorkerManager:
