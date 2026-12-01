@@ -68,9 +68,7 @@ def _filter_env_passthrough(requested: Any) -> List[str]:
         )
         return []
 
-    allowlist_map = {
-        allowed.upper(): allowed for allowed in _ENV_PASSTHROUGH_ALLOWLIST
-    }
+    allowlist_map = {allowed.upper(): allowed for allowed in _ENV_PASSTHROUGH_ALLOWLIST}
     accepted: list[str] = []
     for key in requested:
         if not isinstance(key, str):
@@ -103,6 +101,7 @@ def _filter_env_passthrough(requested: Any) -> List[str]:
         else:
             accepted.append(allowlist_map[upper_key])
     return accepted
+
 
 # Environment variables always passed through on every platform.
 _PORTABLE_ENV_KEYS = (
