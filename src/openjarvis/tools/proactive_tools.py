@@ -29,13 +29,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
-from openjarvis.tools._stubs import BaseTool, ToolSpec
+from openjarvis.tools._stubs import ApprovalError, BaseTool, ToolSpec
 from openjarvis.tools.approval_store import (
     DECISION_ALWAYS_APPROVE,
     DECISION_ALWAYS_DENY,
-    STATUS_APPROVED,
-    STATUS_DENIED,
-    STATUS_EXECUTED,
     TIER_HIGH,
     TIER_LOW,
     TIER_MEDIUM,
@@ -48,7 +45,7 @@ from openjarvis.tools.approval_store import (
 # Shared store (lazily initialised, one per process)
 # ---------------------------------------------------------------------------
 
-_store: Optional[ApprovalStore] = None
+_store: Optional[ApprovalStore] = globals().get("_store")
 
 
 def get_store() -> ApprovalStore:
@@ -159,6 +156,14 @@ class QueueActionTool(BaseTool):
                         "enum": [TIER_TRIVIAL, TIER_LOW, TIER_MEDIUM, TIER_HIGH],
                         "description": "Approval tier.",
                     },
+                    "target": {
+                        "type": "string",
+                        "description": "Optional explicit target (recipient, path, URL, etc.).",
+                    },
+                    "source_run": {
+                        "type": "string",
+                        "description": "Optional identifier of the originating run or agent.",
+                    },
                 },
                 "required": [
                     "action_type",
@@ -188,12 +193,21 @@ class QueueActionTool(BaseTool):
             payload=params.get("payload", {}),
             permission_key=params["permission_key"],
             tier=params["tier"],
+            target=str(params.get("target") or ""),
+            source_run=str(params.get("source_run") or ""),
         )
         return ToolResult(
             tool_name=self.spec.name,
             success=True,
             content=action.id,
-            metadata={"action_id": action.id, "status": action.status},
+            metadata={
+                "action_id": action.id,
+                "status": action.status,
+                "action_hash": action.action_hash,
+                "expires_at": action.expires_at,
+                "target": action.target,
+                "source_run": action.source_run,
+            },
         )
 
 
@@ -224,17 +238,7 @@ class GetPendingActionsTool(BaseTool):
         store = self._store or get_store()
         store.expire_stale()
         actions = store.list_pending()
-        data = [
-            {
-                "id": a.id,
-                "action_type": a.action_type,
-                "description": a.description,
-                "tier": a.tier,
-                "permission_key": a.permission_key,
-                "created_at": a.created_at,
-            }
-            for a in actions
-        ]
+        data = [a.to_screen_dict() for a in actions]
         return ToolResult(
             tool_name=self.spec.name,
             success=True,
@@ -285,6 +289,10 @@ class RecordDecisionTool(BaseTool):
                         "type": "string",
                         "description": "Optional note to store alongside the permission rule.",
                     },
+                    "expected_hash": {
+                        "type": "string",
+                        "description": "Optional expected action_hash for hash-bound approval.",
+                    },
                 },
                 "required": ["action_id", "approved"],
             },
@@ -297,19 +305,34 @@ class RecordDecisionTool(BaseTool):
         approved = bool(params.get("approved", False))
         remember = bool(params.get("remember", False))
         notes = params.get("notes", "")
+        expected_hash = params.get("expected_hash")
 
-        action = store.get_action(action_id)
-        if action is None:
+        try:
+            if approved:
+                action = store.approve_action(
+                    action_id,
+                    expected_hash=expected_hash
+                    if isinstance(expected_hash, str)
+                    else None,
+                )
+            else:
+                action = store.deny_action(action_id)
+        except KeyError:
             return ToolResult(
                 tool_name=self.spec.name,
                 success=False,
                 content=f"Action not found: {action_id}",
             )
+        except ApprovalError as exc:
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content=str(exc),
+            )
 
-        new_status = STATUS_APPROVED if approved else STATUS_DENIED
-        store.update_status(action_id, new_status)
-
-        if remember:
+        remember_applied = remember and action.tier != TIER_HIGH
+        decision = ""
+        if remember_applied:
             decision = DECISION_ALWAYS_APPROVE if approved else DECISION_ALWAYS_DENY
             store.set_permission(
                 action.permission_key,
@@ -319,7 +342,7 @@ class RecordDecisionTool(BaseTool):
             )
 
         msg = f"Action {action_id} {'approved' if approved else 'denied'}."
-        if remember:
+        if remember_applied:
             msg += f" Permission '{action.permission_key}' saved as {decision}."
         return ToolResult(
             tool_name=self.spec.name,
@@ -328,7 +351,8 @@ class RecordDecisionTool(BaseTool):
             metadata={
                 "action_id": action_id,
                 "approved": approved,
-                "remembered": remember,
+                "remembered": remember_applied,
+                "action_hash": action.action_hash,
             },
         )
 
@@ -377,18 +401,63 @@ class ExecutePendingActionsTool(BaseTool):
 
     def execute(self, **params: Any) -> ToolResult:
         store = self._store or get_store()
+        store.expire_stale()
         action_ids: Optional[List[str]] = params.get("action_ids")
 
         if action_ids:
-            actions = [a for a in store.list_approved() if a.id in set(action_ids)]
+            actions: List[PendingAction] = []
+            results: List[Dict[str, Any]] = []
+            seen_ids: set[str] = set()
+            for aid in action_ids:
+                if aid in seen_ids:
+                    continue
+                seen_ids.add(aid)
+                found = store.get_action(aid)
+                if found is None:
+                    results.append(
+                        {
+                            "id": aid,
+                            "action_type": "",
+                            "description": "",
+                            "success": False,
+                            "message": f"Approval {aid} not found",
+                        }
+                    )
+                    continue
+                actions.append(found)
         else:
             actions = store.list_approved()
+            results = []
 
-        results: List[Dict[str, Any]] = []
         for action in actions:
+            ok, verify_detail = store.verify_approved(
+                action.id,
+                action_type=action.action_type,
+                payload=action.payload,
+                target=action.target,
+            )
+            if not ok:
+                results.append(
+                    {
+                        "id": action.id,
+                        "action_type": action.action_type,
+                        "description": action.description,
+                        "success": False,
+                        "message": verify_detail,
+                    }
+                )
+                continue
             success, message = self._run_action(action)
             if success:
-                store.update_status(action.id, STATUS_EXECUTED)
+                consumed, consume_detail = store.consume_approved(
+                    action.id,
+                    action_type=action.action_type,
+                    payload=action.payload,
+                    target=action.target,
+                )
+                if not consumed:
+                    success = False
+                    message = consume_detail
             results.append(
                 {
                     "id": action.id,
@@ -582,24 +651,36 @@ def parse_approval_response(
         approved = raw_decision in ("yes", "approve")
 
         if target == "all":
+            s.expire_stale()
             pending = s.list_pending()
             for action in pending:
-                new_status = STATUS_APPROVED if approved else STATUS_DENIED
-                s.update_status(action.id, new_status)
-                if always and action.tier in (TIER_LOW, TIER_MEDIUM):
+                try:
+                    if approved:
+                        s.approve_action(action.id)
+                    else:
+                        s.deny_action(action.id)
+                except ApprovalError:
+                    continue
+                remember = always and action.tier in (TIER_LOW, TIER_MEDIUM)
+                if remember:
                     decision = (
                         DECISION_ALWAYS_APPROVE if approved else DECISION_ALWAYS_DENY
                     )
                     s.set_permission(action.permission_key, decision, approved=approved)
                 processed.append(
-                    {"id": action.id, "approved": approved, "remembered": always}
+                    {"id": action.id, "approved": approved, "remembered": remember}
                 )
         else:
             action = s.get_action(target)
             if action is None:
                 continue
-            new_status = STATUS_APPROVED if approved else STATUS_DENIED
-            s.update_status(target, new_status)
+            try:
+                if approved:
+                    s.approve_action(target)
+                else:
+                    s.deny_action(target)
+            except ApprovalError:
+                continue
             remember = always and action.tier in (TIER_LOW, TIER_MEDIUM)
             if remember:
                 decision = DECISION_ALWAYS_APPROVE if approved else DECISION_ALWAYS_DENY

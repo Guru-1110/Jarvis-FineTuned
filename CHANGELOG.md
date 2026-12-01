@@ -110,6 +110,9 @@ the offer silently did nothing.
 
 ### Security
 
+**Approval engine v2: hash-bound, 15-minute, single-use approvals (`tools/_stubs.py`, `tools/approval_store.py`, `tools/proactive_tools.py`, `server/approval_routes.py`, F10).**
+Bound approvals to a canonical SHA-256 `action_hash` of `(action_type, target, parameters)` via `compute_action_hash` and `ApprovalRequest` in reload-exempt `tools/_stubs.py`. Approvals expire in 15 minutes by default, validate non-expired/hash-matched state at decision and execution time, consume atomically on single use (`consume_approved`), reject any parameter/target/action mutation, and surface full approval screen metadata (`action_type`, `target`, `parameters`, `risk_tier`, `source_run`, `action_hash`, `expires_at`, `consumed_at`) across `ToolExecutor`, `ApprovalStore`, `proactive_tools`, and `/v1/approvals/*`.
+
 **AST-validated, subprocess-isolated Python REPL (`tools/repl.py`, F7).**
 Replaced the substring `_BLOCKED_PATTERNS` blocklist and in-process `eval`/`exec`
 with structural AST allowlist validation (`validate_repl_code` / `_validate_ast`
@@ -148,6 +151,8 @@ format documented in the API server guide.
 
 ### Breaking Changes
 
+- **Tighter approval defaults and single-use/hash enforcement (F10):**
+  `ApprovalStore.queue_action()` now expires after 15 minutes (previously 24 hours). Approvals that are expired (`410`), already used/decided (`409`), missing/mismatched `action_hash` (`409`), or altered in action/target/parameters fail closed and require a fresh approval request. `RecordDecisionTool` with `remember=True` no longer stores auto-approval rules for `high`-tier actions.
 - **Removed safe-import modules in `ReplTool` (`_SAFE_IMPORT_MODULES`, 14
   removed, 14 retained):** `calendar`, `copy`, `csv`, `dataclasses`, `enum`,
   `fractions`, `functools`, `operator`, `pprint`, `re`, `statistics`, `string`,

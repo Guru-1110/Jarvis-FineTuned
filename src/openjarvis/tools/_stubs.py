@@ -9,13 +9,16 @@ from __future__ import annotations
 
 import atexit
 import concurrent.futures
+import hashlib
 import json
 import logging
 import queue
 import threading
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from openjarvis.core.events import EventBus, EventType
@@ -26,6 +29,40 @@ logger = logging.getLogger(__name__)
 _MAX_TOOL_WORKERS = 8
 _MAX_PENDING_TOOL_CALLS = 8
 _STOP_WORKER = object()
+APPROVAL_TTL_SECONDS = 900  # 15 minutes
+
+_VALID_RISK_TIERS = frozenset({"trivial", "low", "medium", "high"})
+_HIGH_RISK_TOOLS = frozenset(
+    {
+        "agent_kill",
+        "agent_spawn",
+        "channel_send",
+        "code_interpreter",
+        "code_interpreter_docker",
+        "docker_shell_exec",
+        "execute_pending_actions",
+        "git_commit",
+        "repl",
+        "rlm_repl",
+        "shell_exec",
+    }
+)
+_HIGH_RISK_CAPABILITIES = frozenset({"code:execute", "system:admin", "channel:send"})
+_TARGET_PARAM_KEYS = (
+    "target",
+    "to",
+    "contact",
+    "recipient",
+    "path",
+    "file_path",
+    "url",
+    "channel",
+    "command",
+    "event_id",
+    "message_id",
+    "agent_id",
+    "session_id",
+)
 
 
 class UnsafeCodeError(ValueError):
@@ -34,6 +71,147 @@ class UnsafeCodeError(ValueError):
     Defined in reload-exempt ``openjarvis.tools._stubs`` so exception identity
     remains stable across ``importlib.reload`` of tool modules.
     """
+
+
+class ApprovalError(ValueError):
+    """Base error for bound approval verification failures."""
+
+
+class ApprovalExpiredError(ApprovalError):
+    """Raised when an approval request or grant has passed its expiry."""
+
+
+class ApprovalHashMismatchError(ApprovalError):
+    """Raised when action type, target, or parameters differ from approved hash."""
+
+
+class ApprovalStateError(ApprovalError):
+    """Raised when an approval transition violates single-use state rules."""
+
+
+def _canonical_json_default(value: Any) -> Any:
+    if isinstance(value, (set, frozenset)):
+        return sorted((repr(item) for item in value))
+    if isinstance(value, tuple):
+        return list(value)
+    return f"<{type(value).__qualname__}:{value!r}>"
+
+
+def extract_action_target(params: Optional[Mapping[str, Any]]) -> str:
+    """Best-effort extraction of an action target for approval review."""
+    if not isinstance(params, Mapping):
+        return ""
+    for key in _TARGET_PARAM_KEYS:
+        value = params.get(key)
+        if value is not None:
+            text = str(value).strip()
+            if text:
+                return text
+    return ""
+
+
+def compute_action_hash(
+    action_type: str,
+    params: Optional[Mapping[str, Any]] = None,
+    *,
+    target: str = "",
+) -> str:
+    """Compute a deterministic SHA-256 hash binding action type, target, and params."""
+    canonical = json.dumps(
+        {
+            "action_type": action_type,
+            "target": target,
+            "params": dict(params) if isinstance(params, Mapping) else {},
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        default=_canonical_json_default,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def infer_risk_tier(
+    action_type: str,
+    spec: Optional[ToolSpec] = None,
+    default: str = "medium",
+) -> str:
+    """Determine risk tier from explicit spec metadata, tool name, or capabilities."""
+    if spec is not None:
+        explicit = (
+            (spec.risk_tier or spec.metadata.get("risk_tier") or "").strip().lower()
+        )
+        if explicit in _VALID_RISK_TIERS:
+            return explicit
+        caps = {str(c) for c in spec.required_capabilities}
+        if caps & _HIGH_RISK_CAPABILITIES:
+            return "high"
+    if action_type in _HIGH_RISK_TOOLS:
+        return "high"
+    if spec is not None and (spec.requires_confirmation or spec.required_capabilities):
+        return "medium"
+    return default if default in _VALID_RISK_TIERS else "medium"
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalRequest:
+    """Structured screen data and cryptographic binding for a pending approval."""
+
+    action_type: str
+    target: str
+    parameters: Dict[str, Any]
+    risk_tier: str
+    source_run: str
+    action_hash: str
+    expires_at: str
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "action_type": self.action_type,
+            "target": self.target,
+            "parameters": dict(self.parameters),
+            "risk_tier": self.risk_tier,
+            "source_run": self.source_run,
+            "action_hash": self.action_hash,
+            "expires_at": self.expires_at,
+        }
+
+
+def build_approval_request(
+    action_type: str,
+    parameters: Optional[Mapping[str, Any]] = None,
+    *,
+    target: Optional[str] = None,
+    risk_tier: str = "medium",
+    source_run: str = "",
+    ttl_seconds: int = APPROVAL_TTL_SECONDS,
+) -> ApprovalRequest:
+    """Create a bound ApprovalRequest expiring after *ttl_seconds* (default 15m)."""
+    if ttl_seconds <= 0:
+        raise ValueError("ttl_seconds must be positive")
+    clean_params = dict(parameters) if isinstance(parameters, Mapping) else {}
+    resolved_target = (
+        target if target is not None else extract_action_target(clean_params)
+    )
+    resolved_tier = (
+        risk_tier.strip().lower()
+        if risk_tier and risk_tier.strip().lower() in _VALID_RISK_TIERS
+        else "medium"
+    )
+    expires_at = (
+        datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
+    ).isoformat()
+    return ApprovalRequest(
+        action_type=action_type,
+        target=resolved_target,
+        parameters=clean_params,
+        risk_tier=resolved_tier,
+        source_run=source_run,
+        action_hash=compute_action_hash(
+            action_type, clean_params, target=resolved_target
+        ),
+        expires_at=expires_at,
+    )
 
 
 class _BoundedToolRunner:
@@ -138,6 +316,7 @@ class ToolSpec:
     timeout_seconds: float = 30.0
     required_capabilities: List[str] = field(default_factory=list)
     metadata: Dict[str, Any] = field(default_factory=dict)
+    risk_tier: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -210,6 +389,10 @@ class ToolExecutor:
         agent_id: str = "",
         boundary_guard: Optional[Any] = None,
         rate_limiter: Optional[Any] = None,
+        approval_store: Optional[Any] = None,
+        approval_callback: Optional[Callable[[ApprovalRequest], bool]] = None,
+        source_run: str = "",
+        queue_unapproved: bool = False,
     ) -> None:
         self._tools: Dict[str, BaseTool] = {t.spec.name: t for t in tools}
         self._bus = bus
@@ -220,6 +403,10 @@ class ToolExecutor:
         self._agent_id = agent_id
         self._boundary_guard = boundary_guard
         self._rate_limiter = rate_limiter
+        self._approval_store = approval_store
+        self._approval_callback = approval_callback
+        self._source_run = source_run or agent_id
+        self._queue_unapproved = queue_unapproved
         # Running taint accumulated across this executor's tool calls. Data
         # detected as PII/secret in one tool's output taints every later call,
         # so a sink-policy violation (e.g. secret -> http_request) is caught
@@ -255,6 +442,23 @@ class ToolExecutor:
         except ImportError:
             with self._taint_lock:
                 self._session_taint = None
+
+    def build_approval_request(
+        self,
+        action_type: str,
+        params: Optional[Mapping[str, Any]] = None,
+        *,
+        tool: Optional[BaseTool] = None,
+    ) -> ApprovalRequest:
+        """Build a hash-bound ApprovalRequest with full screen metadata."""
+        spec = tool.spec if tool is not None else None
+        risk_tier = infer_risk_tier(action_type, spec=spec)
+        return build_approval_request(
+            action_type,
+            params,
+            risk_tier=risk_tier,
+            source_run=self._source_run,
+        )
 
     def execute(self, tool_call: ToolCall) -> ToolResult:
         """Parse arguments, dispatch to tool, measure latency, emit events."""
@@ -401,29 +605,113 @@ class ToolExecutor:
                     )
         except ImportError:
             pass
-        # Remove internal taint key before passing to tool
+        # Remove internal taint / approval keys before hashing or tool dispatch
+        approval_id: Optional[str] = None
+        has_approval_token = False
         if isinstance(params, dict):
             params.pop("_taint", None)
+            if "_approval_id" in params:
+                has_approval_token = True
+                raw_approval_id = params.pop("_approval_id")
+                if isinstance(raw_approval_id, str) and raw_approval_id.strip():
+                    approval_id = raw_approval_id.strip()
 
-        # Confirmation check for sensitive tools
+        # Confirmation / bound-approval check for sensitive tools
         if tool.spec.requires_confirmation:
-            if not self._interactive or self._confirm_callback is None:
-                return ToolResult(
-                    tool_name=tool_call.name,
-                    content=(
-                        f"Tool '{tool_call.name}' requires"
-                        " confirmation but no confirmation"
-                        " callback is available."
-                    ),
-                    success=False,
+            approval_req = self.build_approval_request(
+                tool_call.name, params, tool=tool
+            )
+            if has_approval_token:
+                if self._approval_store is None:
+                    return ToolResult(
+                        tool_name=tool_call.name,
+                        content=(
+                            f"Approval rejected for tool '{tool_call.name}':"
+                            " no approval store is configured."
+                        ),
+                        success=False,
+                        metadata={"approval_request": approval_req.to_dict()},
+                    )
+                if approval_id is None:
+                    return ToolResult(
+                        tool_name=tool_call.name,
+                        content=(
+                            f"Approval rejected for tool '{tool_call.name}':"
+                            " invalid approval token."
+                        ),
+                        success=False,
+                        metadata={"approval_request": approval_req.to_dict()},
+                    )
+                ok, detail = self._approval_store.consume_approved(
+                    approval_id,
+                    action_type=tool_call.name,
+                    payload=params,
+                    target=approval_req.target,
                 )
-            prompt = f"Allow execution of tool '{tool_call.name}' with args {params}?"
-            if not self._confirm_callback(prompt):
-                return ToolResult(
-                    tool_name=tool_call.name,
-                    content=f"Tool '{tool_call.name}' execution denied by user.",
-                    success=False,
+                if not ok:
+                    return ToolResult(
+                        tool_name=tool_call.name,
+                        content=(
+                            f"Approval rejected for tool '{tool_call.name}': {detail}"
+                        ),
+                        success=False,
+                        metadata={"approval_request": approval_req.to_dict()},
+                    )
+            else:
+                has_callback = (
+                    self._approval_callback is not None
+                    or self._confirm_callback is not None
                 )
+                if not self._interactive or not has_callback:
+                    result_meta: Dict[str, Any] = {
+                        "approval_request": approval_req.to_dict()
+                    }
+                    if self._approval_store is not None and self._queue_unapproved:
+                        perm_target = approval_req.target or "default"
+                        queued = self._approval_store.queue_action(
+                            action_type=approval_req.action_type,
+                            description=(
+                                f"Execute tool '{approval_req.action_type}'"
+                                f" on target '{approval_req.target or '<none>'}'"
+                            ),
+                            payload=approval_req.parameters,
+                            permission_key=f"{approval_req.action_type}:{perm_target}",
+                            tier=approval_req.risk_tier,
+                            target=approval_req.target,
+                            source_run=approval_req.source_run,
+                        )
+                        result_meta["approval_id"] = queued.id
+                        result_meta["action_hash"] = queued.action_hash
+                    return ToolResult(
+                        tool_name=tool_call.name,
+                        content=(
+                            f"Tool '{tool_call.name}' requires"
+                            " confirmation but no confirmation"
+                            " callback is available."
+                        ),
+                        success=False,
+                        metadata=result_meta,
+                    )
+                if self._approval_callback is not None:
+                    approved = bool(self._approval_callback(approval_req))
+                else:
+                    assert self._confirm_callback is not None
+                    prompt = (
+                        f"Allow execution of tool '{tool_call.name}'"
+                        f" [tier={approval_req.risk_tier},"
+                        f" target={approval_req.target or 'none'},"
+                        f" run={approval_req.source_run or 'direct'},"
+                        f" hash={approval_req.action_hash[:12]}]"
+                        f" with args {params}?"
+                    )
+                    approved = bool(self._confirm_callback(prompt))
+                if not approved:
+                    return ToolResult(
+                        tool_name=tool_call.name,
+                        content=f"Tool '{tool_call.name}' execution denied by user.",
+                        success=False,
+                        metadata={"approval_request": approval_req.to_dict()},
+                    )
 
         # Emit start event. ``agent`` carries the managed-agent UUID so the
         # AgentExecutor's trace subscriber (which filters by agent_id) can
@@ -671,9 +959,19 @@ def build_tool_descriptions(
 
 
 __all__ = [
+    "APPROVAL_TTL_SECONDS",
+    "ApprovalError",
+    "ApprovalExpiredError",
+    "ApprovalHashMismatchError",
+    "ApprovalRequest",
+    "ApprovalStateError",
     "BaseTool",
     "ToolExecutor",
     "ToolSpec",
     "UnsafeCodeError",
+    "build_approval_request",
     "build_tool_descriptions",
+    "compute_action_hash",
+    "extract_action_target",
+    "infer_risk_tier",
 ]

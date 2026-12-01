@@ -13,13 +13,24 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import wraps
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from openjarvis.core.paths import get_config_dir
+from openjarvis.tools._stubs import (
+    APPROVAL_TTL_SECONDS,
+    ApprovalError,
+    ApprovalExpiredError,
+    ApprovalHashMismatchError,
+    ApprovalStateError,
+    compute_action_hash,
+    extract_action_target,
+)
 
 # ---------------------------------------------------------------------------
 # Decision constants
@@ -35,16 +46,49 @@ STATUS_DENIED = "denied"
 STATUS_EXPIRED = "expired"
 STATUS_EXECUTED = "executed"
 
+DEFAULT_APPROVAL_TTL_SECONDS = APPROVAL_TTL_SECONDS  # 15 minutes
+
 # Tiers govern default ask behavior
 TIER_TRIVIAL = "trivial"  # Execute immediately, no ask
 TIER_LOW = "low"  # Ask once, then remember
 TIER_MEDIUM = "medium"  # Ask each time unless remembered
 TIER_HIGH = "high"  # Always ask, never auto-remember
 
+_PENDING_COLUMNS = (
+    "id, action_type, description, payload, permission_key, tier, status, "
+    "created_at, expires_at, notification_sent, decision_at, "
+    "target, source_run, action_hash, consumed_at"
+)
+
+
+def _db_locked(func):
+    """Serialize SQLite operations on an ApprovalStore instance."""
+
+    @wraps(func)
+    def wrapped(self, *args, **kwargs):
+        with self._db_lock:
+            return func(self, *args, **kwargs)
+
+    return wrapped
+
+
+def _is_expired(expires_at: str, now: Optional[datetime] = None) -> bool:
+    """Return True if *expires_at* is missing, malformed, or <= *now* (fail-closed)."""
+    if not expires_at:
+        return True
+    try:
+        exp_dt = datetime.fromisoformat(expires_at)
+    except ValueError:
+        return True
+    if exp_dt.tzinfo is None:
+        exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+    current = now or datetime.now(timezone.utc)
+    return exp_dt <= current
+
 
 @dataclass
 class PendingAction:
-    """An action proposed by the proactive agent."""
+    """An action proposed by an agent awaiting or holding bound user approval."""
 
     id: str
     action_type: str
@@ -57,6 +101,18 @@ class PendingAction:
     expires_at: str = ""
     notification_sent: bool = False
     decision_at: Optional[str] = None
+    target: str = ""
+    source_run: str = ""
+    action_hash: str = ""
+    consumed_at: Optional[str] = None
+
+    @property
+    def risk_tier(self) -> str:
+        return self.tier
+
+    @property
+    def parameters(self) -> Dict[str, Any]:
+        return dict(self.payload)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -71,6 +127,30 @@ class PendingAction:
             "expires_at": self.expires_at,
             "notification_sent": int(self.notification_sent),
             "decision_at": self.decision_at,
+            "target": self.target,
+            "source_run": self.source_run,
+            "action_hash": self.action_hash,
+            "consumed_at": self.consumed_at,
+        }
+
+    def to_screen_dict(self) -> Dict[str, Any]:
+        """Return Phase 1 approval-screen fields for UI/API inspection."""
+        return {
+            "id": self.id,
+            "action_type": self.action_type,
+            "target": self.target,
+            "description": self.description,
+            "payload": dict(self.payload),
+            "parameters": dict(self.payload),
+            "permission_key": self.permission_key,
+            "tier": self.tier,
+            "risk_tier": self.tier,
+            "source_run": self.source_run,
+            "action_hash": self.action_hash,
+            "status": self.status,
+            "created_at": self.created_at,
+            "expires_at": self.expires_at,
+            "consumed_at": self.consumed_at,
         }
 
     @classmethod
@@ -87,6 +167,10 @@ class PendingAction:
             expires_at,
             notification_sent,
             decision_at,
+            target,
+            source_run,
+            action_hash,
+            consumed_at,
         ) = row
         return cls(
             id=id_,
@@ -100,6 +184,10 @@ class PendingAction:
             expires_at=expires_at or "",
             notification_sent=bool(notification_sent),
             decision_at=decision_at,
+            target=target or "",
+            source_run=source_run or "",
+            action_hash=action_hash or "",
+            consumed_at=consumed_at,
         )
 
 
@@ -152,9 +240,12 @@ class ApprovalStore:
             db_path = str(get_config_dir() / "approvals.db")
         self._db_path = db_path
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        self._db_lock = threading.RLock()
+        self._conn = sqlite3.connect(db_path, check_same_thread=False, timeout=30.0)
+        self._conn.execute("PRAGMA busy_timeout = 30000")
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._create_tables()
+        self._migrate_schema()
         self._conn.commit()
 
     def _create_tables(self) -> None:
@@ -170,7 +261,11 @@ class ApprovalStore:
                 created_at TEXT NOT NULL,
                 expires_at TEXT NOT NULL,
                 notification_sent INTEGER NOT NULL DEFAULT 0,
-                decision_at TEXT
+                decision_at TEXT,
+                target TEXT NOT NULL DEFAULT '',
+                source_run TEXT NOT NULL DEFAULT '',
+                action_hash TEXT NOT NULL DEFAULT '',
+                consumed_at TEXT
             );
 
             CREATE TABLE IF NOT EXISTS permission_memory (
@@ -183,8 +278,43 @@ class ApprovalStore:
             );
         """)
 
+    @_db_locked
+    def _migrate_schema(self) -> None:
+        """Add Approval Engine v2 columns if upgrading an existing DB."""
+        columns = {
+            row[1]
+            for row in self._conn.execute(
+                "PRAGMA table_info(pending_actions)"
+            ).fetchall()
+        }
+        migrations = (
+            (
+                "target",
+                "ALTER TABLE pending_actions "
+                "ADD COLUMN target TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "source_run",
+                "ALTER TABLE pending_actions "
+                "ADD COLUMN source_run TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "action_hash",
+                "ALTER TABLE pending_actions "
+                "ADD COLUMN action_hash TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "consumed_at",
+                "ALTER TABLE pending_actions ADD COLUMN consumed_at TEXT",
+            ),
+        )
+        for col, ddl in migrations:
+            if col not in columns:
+                self._conn.execute(ddl)
+
     # -- Pending actions -------------------------------------------------------
 
+    @_db_locked
     def queue_action(
         self,
         action_type: str,
@@ -192,76 +322,110 @@ class ApprovalStore:
         payload: Dict[str, Any],
         permission_key: str,
         tier: str,
-        ttl_hours: int = 24,
+        ttl_hours: Optional[float] = None,
+        *,
+        target: str = "",
+        source_run: str = "",
+        ttl_seconds: int = DEFAULT_APPROVAL_TTL_SECONDS,
     ) -> PendingAction:
-        """Create and persist a new pending action."""
+        """Persist a hash-bound pending action (15-minute default TTL)."""
+        clean_payload = dict(payload or {})
+        resolved_target = target or extract_action_target(clean_payload)
+        action_hash = compute_action_hash(
+            action_type, clean_payload, target=resolved_target
+        )
+        delta = (
+            timedelta(hours=ttl_hours)
+            if ttl_hours is not None
+            else timedelta(seconds=ttl_seconds)
+        )
+        if delta.total_seconds() <= 0:
+            raise ValueError("Approval TTL must be positive")
         now = datetime.now(timezone.utc)
         action = PendingAction(
             id=uuid.uuid4().hex[:12],
             action_type=action_type,
             description=description,
-            payload=payload,
+            payload=clean_payload,
             permission_key=permission_key,
             tier=tier,
             status=STATUS_PENDING,
             created_at=now.isoformat(),
-            expires_at=(now + timedelta(hours=ttl_hours)).isoformat(),
+            expires_at=(now + delta).isoformat(),
+            target=resolved_target,
+            source_run=source_run,
+            action_hash=action_hash,
         )
-        self._conn.execute(
-            """
-            INSERT OR REPLACE INTO pending_actions
-                (id, action_type, description, payload, permission_key,
-                 tier, status, created_at, expires_at, notification_sent, decision_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                action.id,
-                action.action_type,
-                action.description,
-                json.dumps(action.payload),
-                action.permission_key,
-                action.tier,
-                action.status,
-                action.created_at,
-                action.expires_at,
-                int(action.notification_sent),
-                action.decision_at,
-            ),
-        )
-        self._conn.commit()
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._conn.execute(
+                """
+                INSERT INTO pending_actions
+                    (id, action_type, description, payload, permission_key,
+                     tier, status, created_at, expires_at, notification_sent,
+                     decision_at, target, source_run, action_hash, consumed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    action.id,
+                    action.action_type,
+                    action.description,
+                    json.dumps(action.payload),
+                    action.permission_key,
+                    action.tier,
+                    action.status,
+                    action.created_at,
+                    action.expires_at,
+                    int(action.notification_sent),
+                    action.decision_at,
+                    action.target,
+                    action.source_run,
+                    action.action_hash,
+                    action.consumed_at,
+                ),
+            )
+            self._conn.commit()
+        except BaseException:
+            self._conn.rollback()
+            raise
         return action
 
-    def get_action(self, action_id: str) -> Optional[PendingAction]:
+    def _fetch_action_locked(self, action_id: str) -> Optional[PendingAction]:
         row = self._conn.execute(
-            "SELECT id, action_type, description, payload, permission_key, "
-            "tier, status, created_at, expires_at, notification_sent, decision_at "
-            "FROM pending_actions WHERE id = ?",
+            f"SELECT {_PENDING_COLUMNS} FROM pending_actions WHERE id = ?",
             (action_id,),
         ).fetchone()
         return PendingAction.from_row(row) if row else None
 
+    @_db_locked
+    def get_action(self, action_id: str) -> Optional[PendingAction]:
+        return self._fetch_action_locked(action_id)
+
+    @_db_locked
     def list_pending(self) -> List[PendingAction]:
         """Return all non-expired pending actions."""
         now = datetime.now(timezone.utc).isoformat()
         rows = self._conn.execute(
-            "SELECT id, action_type, description, payload, permission_key, "
-            "tier, status, created_at, expires_at, notification_sent, decision_at "
+            f"SELECT {_PENDING_COLUMNS} "
             "FROM pending_actions WHERE status = ? AND expires_at > ? "
             "ORDER BY created_at",
             (STATUS_PENDING, now),
         ).fetchall()
         return [PendingAction.from_row(r) for r in rows]
 
+    @_db_locked
     def list_approved(self) -> List[PendingAction]:
-        """Return approved-but-not-yet-executed actions."""
+        """Return non-expired approved-but-not-yet-executed actions."""
+        now = datetime.now(timezone.utc).isoformat()
         rows = self._conn.execute(
-            "SELECT id, action_type, description, payload, permission_key, "
-            "tier, status, created_at, expires_at, notification_sent, decision_at "
-            "FROM pending_actions WHERE status = ? ORDER BY created_at",
-            (STATUS_APPROVED,),
+            f"SELECT {_PENDING_COLUMNS} "
+            "FROM pending_actions WHERE status = ? AND expires_at > ? "
+            "ORDER BY created_at",
+            (STATUS_APPROVED, now),
         ).fetchall()
         return [PendingAction.from_row(r) for r in rows]
 
+    @_db_locked
     def update_status(
         self,
         action_id: str,
@@ -276,6 +440,12 @@ class ApprovalStore:
                 "notification_sent = ? WHERE id = ?",
                 (status, now, int(notification_sent), action_id),
             )
+        elif status == STATUS_EXECUTED:
+            self._conn.execute(
+                "UPDATE pending_actions SET status = ?, decision_at = ?, "
+                "consumed_at = COALESCE(consumed_at, ?) WHERE id = ?",
+                (status, now, now, action_id),
+            )
         else:
             self._conn.execute(
                 "UPDATE pending_actions SET status = ?, decision_at = ? WHERE id = ?",
@@ -283,16 +453,260 @@ class ApprovalStore:
             )
         self._conn.commit()
 
+    @_db_locked
     def expire_stale(self) -> int:
-        """Mark past-TTL pending actions as expired. Returns count."""
+        """Mark past-TTL pending or unconsumed approved actions as expired."""
         now = datetime.now(timezone.utc).isoformat()
-        cur = self._conn.execute(
-            "UPDATE pending_actions SET status = ? "
-            "WHERE status = ? AND expires_at <= ?",
-            (STATUS_EXPIRED, STATUS_PENDING, now),
-        )
-        self._conn.commit()
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            cur = self._conn.execute(
+                "UPDATE pending_actions SET status = ? "
+                "WHERE status IN (?, ?) AND expires_at <= ?",
+                (STATUS_EXPIRED, STATUS_PENDING, STATUS_APPROVED, now),
+            )
+            self._conn.commit()
+        except BaseException:
+            self._conn.rollback()
+            raise
         return cur.rowcount
+
+    def _validate_record_hash(
+        self,
+        action: PendingAction,
+        *,
+        action_type: Optional[str] = None,
+        payload: Optional[Dict[str, Any]] = None,
+        target: Optional[str] = None,
+        expected_hash: Optional[str] = None,
+    ) -> Optional[str]:
+        """Return an error reason if hash binding fails, or None if valid."""
+        if not action.action_hash:
+            return f"Approval {action.id} lacks an action hash; re-approval required"
+        stored_hash = compute_action_hash(
+            action.action_type, action.payload, target=action.target
+        )
+        if action.action_hash != stored_hash:
+            return (
+                f"Approval {action.id} hash integrity check failed; "
+                "re-approval required"
+            )
+        check_type = action.action_type if action_type is None else action_type
+        check_payload = action.payload if payload is None else payload
+        check_target = action.target if target is None else target
+        candidate_hash = compute_action_hash(
+            check_type, check_payload, target=check_target
+        )
+        if candidate_hash != action.action_hash:
+            return (
+                f"Approval {action.id} hash mismatch: action or parameters changed; "
+                "re-approval required"
+            )
+        if expected_hash is not None and expected_hash != action.action_hash:
+            return (
+                f"Approval {action.id} expected_hash mismatch: action changed; "
+                "re-approval required"
+            )
+        return None
+
+    @_db_locked
+    def approve_action(
+        self,
+        action_id: str,
+        *,
+        expected_hash: Optional[str] = None,
+    ) -> PendingAction:
+        """Approve a non-expired pending action after verifying its action hash."""
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            action = self._fetch_action_locked(action_id)
+            if action is None:
+                self._conn.rollback()
+                raise KeyError(f"Action not found: {action_id}")
+            if action.status in (STATUS_PENDING, STATUS_APPROVED) and _is_expired(
+                action.expires_at, now_dt
+            ):
+                self._conn.execute(
+                    "UPDATE pending_actions SET status = ? WHERE id = ?",
+                    (STATUS_EXPIRED, action_id),
+                )
+                self._conn.commit()
+                raise ApprovalExpiredError(f"Approval {action_id} has expired")
+            if action.status == STATUS_EXPIRED:
+                self._conn.rollback()
+                raise ApprovalExpiredError(f"Approval {action_id} has expired")
+            if action.status != STATUS_PENDING:
+                self._conn.rollback()
+                raise ApprovalStateError(
+                    f"Approval {action_id} is '{action.status}' and cannot be approved"
+                )
+            hash_error = self._validate_record_hash(action, expected_hash=expected_hash)
+            if hash_error is not None:
+                self._conn.rollback()
+                raise ApprovalHashMismatchError(hash_error)
+
+            cur = self._conn.execute(
+                "UPDATE pending_actions SET status = ?, decision_at = ? "
+                "WHERE id = ? AND status = ?",
+                (STATUS_APPROVED, now, action_id, STATUS_PENDING),
+            )
+            if cur.rowcount != 1:
+                self._conn.rollback()
+                raise ApprovalStateError(
+                    f"Approval {action_id} state changed concurrently"
+                )
+            updated = self._fetch_action_locked(action_id)
+            self._conn.commit()
+            assert updated is not None
+            return updated
+        except ApprovalError:
+            raise
+        except KeyError:
+            raise
+        except BaseException:
+            self._conn.rollback()
+            raise
+
+    @_db_locked
+    def deny_action(self, action_id: str) -> PendingAction:
+        """Deny a pending or approved (unconsumed) action."""
+        now = datetime.now(timezone.utc).isoformat()
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            action = self._fetch_action_locked(action_id)
+            if action is None:
+                self._conn.rollback()
+                raise KeyError(f"Action not found: {action_id}")
+            if action.status == STATUS_EXECUTED:
+                self._conn.rollback()
+                raise ApprovalStateError(f"Approval {action_id} was already executed")
+            if action.status == STATUS_EXPIRED:
+                self._conn.rollback()
+                raise ApprovalExpiredError(f"Approval {action_id} has expired")
+            self._conn.execute(
+                "UPDATE pending_actions SET status = ?, decision_at = ? WHERE id = ?",
+                (STATUS_DENIED, now, action_id),
+            )
+            updated = self._fetch_action_locked(action_id)
+            self._conn.commit()
+            assert updated is not None
+            return updated
+        except (ApprovalError, KeyError):
+            raise
+        except BaseException:
+            self._conn.rollback()
+            raise
+
+    @_db_locked
+    def verify_approved(
+        self,
+        action_id: str,
+        *,
+        action_type: Optional[str] = None,
+        payload: Optional[Dict[str, Any]] = None,
+        target: Optional[str] = None,
+        expected_hash: Optional[str] = None,
+    ) -> Tuple[bool, str]:
+        """Verify an approval is approved, unexpired, unused, and hash-matched."""
+        now_dt = datetime.now(timezone.utc)
+        action = self._fetch_action_locked(action_id)
+        if action is None:
+            return False, f"Approval {action_id} not found"
+        if action.status in (STATUS_PENDING, STATUS_APPROVED) and _is_expired(
+            action.expires_at, now_dt
+        ):
+            self._conn.execute(
+                "UPDATE pending_actions SET status = ? WHERE id = ?",
+                (STATUS_EXPIRED, action_id),
+            )
+            self._conn.commit()
+            return False, f"Approval {action_id} has expired"
+        if action.status == STATUS_EXPIRED:
+            return False, f"Approval {action_id} has expired"
+        if action.status == STATUS_EXECUTED or action.consumed_at is not None:
+            return False, f"Approval {action_id} has already been used (single-use)"
+        if action.status != STATUS_APPROVED:
+            return False, f"Approval {action_id} is '{action.status}', not approved"
+        hash_error = self._validate_record_hash(
+            action,
+            action_type=action_type,
+            payload=payload,
+            target=target,
+            expected_hash=expected_hash,
+        )
+        if hash_error is not None:
+            return False, hash_error
+        return True, action.action_hash
+
+    @_db_locked
+    def consume_approved(
+        self,
+        action_id: str,
+        *,
+        action_type: Optional[str] = None,
+        payload: Optional[Dict[str, Any]] = None,
+        target: Optional[str] = None,
+        expected_hash: Optional[str] = None,
+    ) -> Tuple[bool, str]:
+        """Atomically verify and single-use consume an approved action."""
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            action = self._fetch_action_locked(action_id)
+            if action is None:
+                self._conn.rollback()
+                return False, f"Approval {action_id} not found"
+            if action.status in (STATUS_PENDING, STATUS_APPROVED) and _is_expired(
+                action.expires_at, now_dt
+            ):
+                self._conn.execute(
+                    "UPDATE pending_actions SET status = ? WHERE id = ?",
+                    (STATUS_EXPIRED, action_id),
+                )
+                self._conn.commit()
+                return False, f"Approval {action_id} has expired"
+            if action.status == STATUS_EXPIRED:
+                self._conn.rollback()
+                return False, f"Approval {action_id} has expired"
+            if action.status == STATUS_EXECUTED or action.consumed_at is not None:
+                self._conn.rollback()
+                return False, f"Approval {action_id} has already been used (single-use)"
+            if action.status != STATUS_APPROVED:
+                self._conn.rollback()
+                return (
+                    False,
+                    f"Approval {action_id} is '{action.status}', not approved",
+                )
+            hash_error = self._validate_record_hash(
+                action,
+                action_type=action_type,
+                payload=payload,
+                target=target,
+                expected_hash=expected_hash,
+            )
+            if hash_error is not None:
+                self._conn.rollback()
+                return False, hash_error
+
+            cur = self._conn.execute(
+                "UPDATE pending_actions SET status = ?, consumed_at = ? "
+                "WHERE id = ? AND status = ? AND action_hash = ? "
+                "AND consumed_at IS NULL",
+                (STATUS_EXECUTED, now, action_id, STATUS_APPROVED, action.action_hash),
+            )
+            if cur.rowcount != 1:
+                self._conn.rollback()
+                return (
+                    False,
+                    f"Approval {action_id} could not be consumed (already used)",
+                )
+            self._conn.commit()
+            return True, action.action_hash
+        except BaseException:
+            self._conn.rollback()
+            raise
 
     # -- Permission memory -----------------------------------------------------
 
@@ -388,7 +802,12 @@ class ApprovalStore:
 
 
 __all__ = [
+    "ApprovalError",
+    "ApprovalExpiredError",
+    "ApprovalHashMismatchError",
+    "ApprovalStateError",
     "ApprovalStore",
+    "DEFAULT_APPROVAL_TTL_SECONDS",
     "PendingAction",
     "PermissionRule",
     "DECISION_ALWAYS_APPROVE",
