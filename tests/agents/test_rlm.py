@@ -219,7 +219,12 @@ class TestRLMFinalTermination:
             "model": "test-model",
             "finish_reason": "stop",
         }
-        agent = RLMAgent(engine, "test-model")
+        agent = RLMAgent(
+            engine,
+            "test-model",
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         result = agent.run("Test")
         assert result.content == "hello world"
         assert len(result.tool_results) == 1
@@ -234,7 +239,12 @@ class TestRLMFinalTermination:
             "model": "test-model",
             "finish_reason": "stop",
         }
-        agent = RLMAgent(engine, "test-model")
+        agent = RLMAgent(
+            engine,
+            "test-model",
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         result = agent.run("Test")
         assert result.content == "42"
 
@@ -288,7 +298,12 @@ class TestRLMSubLMCalls:
                 "finish_reason": "stop",
             },
         ]
-        agent = RLMAgent(engine, "test-model")
+        agent = RLMAgent(
+            engine,
+            "test-model",
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         result = agent.run("Calculate")
         assert result.content == "4"
         # engine.generate should be called at least twice (root + sub)
@@ -324,7 +339,12 @@ class TestRLMMultiTurn:
                 "finish_reason": "stop",
             },
         ]
-        agent = RLMAgent(engine, "test-model")
+        agent = RLMAgent(
+            engine,
+            "test-model",
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         result = agent.run("Calculate")
         assert result.content == "20"
         assert result.turns == 2
@@ -340,7 +360,13 @@ class TestRLMMultiTurn:
             "model": "test-model",
             "finish_reason": "stop",
         }
-        agent = RLMAgent(engine, "test-model", max_turns=3)
+        agent = RLMAgent(
+            engine,
+            "test-model",
+            max_turns=3,
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         result = agent.run("Loop")
         assert result.turns == 3
         assert result.metadata.get("max_turns_exceeded") is True
@@ -355,7 +381,13 @@ class TestRLMMultiTurn:
             "model": "test-model",
             "finish_reason": "stop",
         }
-        agent = RLMAgent(engine, "test-model", max_turns=2)
+        agent = RLMAgent(
+            engine,
+            "test-model",
+            max_turns=2,
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         result = agent.run("Work")
         assert result.content == "partial"
         assert result.metadata.get("max_turns_exceeded") is True
@@ -381,7 +413,13 @@ class TestRLMEventBus:
             "model": "test-model",
             "finish_reason": "stop",
         }
-        agent = RLMAgent(engine, "test-model", bus=bus)
+        agent = RLMAgent(
+            engine,
+            "test-model",
+            bus=bus,
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         agent.run("Test")
         event_types = [e.event_type for e in bus.history]
         assert EventType.AGENT_TURN_START in event_types
@@ -437,7 +475,13 @@ class TestRLMSubLMWithTools:
                 "finish_reason": "stop",
             },
         ]
-        agent = RLMAgent(engine, "test-model", tools=[_CalcStub()])
+        agent = RLMAgent(
+            engine,
+            "test-model",
+            tools=[_CalcStub()],
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         result = agent.run("Calculate")
         assert result.content == "The answer is 4."
 
@@ -464,7 +508,13 @@ class TestRLMDirectToolBridge:
                 "finish_reason": "stop",
             }
         ]
-        agent = RLMAgent(engine, "test-model", tools=[_FileReadStub()])
+        agent = RLMAgent(
+            engine,
+            "test-model",
+            tools=[_FileReadStub()],
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         result = agent.run("Read Cargo")
         assert result.content == "read ok"
         assert any(tr.tool_name == "file_read" for tr in result.tool_results)
@@ -493,7 +543,13 @@ class TestRLMDirectToolBridge:
                 "finish_reason": "stop",
             }
         ]
-        agent = RLMAgent(engine, "test-model", tools=[_FileReadStub()])
+        agent = RLMAgent(
+            engine,
+            "test-model",
+            tools=[_FileReadStub()],
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         result = agent.run("Read file head")
         assert result.content == "line1\nline2\n"
         assert any(tr.tool_name == "file_read" for tr in result.tool_results)
@@ -518,7 +574,13 @@ class TestRLMDirectToolBridge:
                 "finish_reason": "stop",
             }
         ]
-        agent = RLMAgent(engine, "test-model", tools=[_FileReadStub()])
+        agent = RLMAgent(
+            engine,
+            "test-model",
+            tools=[_FileReadStub()],
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         result = agent.run("Read file chunk")
         assert result.content == "line2\nline3\nline4\n"
         assert any(tr.tool_name == "file_read" for tr in result.tool_results)
@@ -552,7 +614,12 @@ class TestRLMBlockedCode:
                 "finish_reason": "stop",
             },
         ]
-        agent = RLMAgent(engine, "test-model")
+        agent = RLMAgent(
+            engine,
+            "test-model",
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         result = agent.run("Test")
         assert result.content == "I apologize, let me answer directly."
         # The blocked code should produce a failed tool result
@@ -597,7 +664,12 @@ class TestRLMReplResults:
             "model": "test-model",
             "finish_reason": "stop",
         }
-        agent = RLMAgent(engine, "test-model")
+        agent = RLMAgent(
+            engine,
+            "test-model",
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         result = agent.run("Test")
         assert len(result.tool_results) == 1
         assert result.tool_results[0].tool_name == "rlm_repl"

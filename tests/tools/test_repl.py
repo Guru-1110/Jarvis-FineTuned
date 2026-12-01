@@ -231,20 +231,31 @@ class TestReplSecurity:
 
 
 class TestReplTimeout:
-    def test_sleep_timeout(self):
+    def test_sleep_timeout(self, monkeypatch):
+        import subprocess
+        import sys
+
+        import openjarvis.tools.repl as repl_mod
+
+        spawned: list[subprocess.Popen[str]] = []
+        real_popen = repl_mod.subprocess.Popen
+
+        def _spy_popen(cmd, *args, **kwargs):
+            proc = real_popen(cmd, *args, **kwargs)
+            if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == sys.executable:
+                spawned.append(proc)
+            return proc
+
+        monkeypatch.setattr(repl_mod.subprocess, "Popen", _spy_popen)
         tool = ReplTool(timeout=0.05)
-        release = threading.Event()
-        session = tool._resolve_session(None)
-        session.namespace["native_wait"] = release.wait
         try:
-            result = tool.execute(code="native_wait()", session_id=session.session_id)
+            result = tool.execute(code="import time\ntime.sleep(5)")
             assert not result.success
             assert "timed out" in result.content
+            assert len(spawned) == 1
+            assert spawned[0].poll() is not None
         finally:
-            release.set()
-            for thread in threading.enumerate():
-                if thread.name == f"openjarvis-repl-{session.session_id}":
-                    thread.join(timeout=2)
+            tool.close()
 
     def test_infinite_loop_timeout(self):
         tool = ReplTool(timeout=1)
@@ -252,7 +263,22 @@ class TestReplTimeout:
         assert not result.success
         assert "timed out" in result.content
 
-    def test_busy_loop_exits_without_stopping_an_unrelated_thread(self):
+    def test_busy_loop_exits_without_stopping_an_unrelated_thread(self, monkeypatch):
+        import subprocess
+        import sys
+
+        import openjarvis.tools.repl as repl_mod
+
+        spawned: list[subprocess.Popen[str]] = []
+        real_popen = repl_mod.subprocess.Popen
+
+        def _spy_popen(cmd, *args, **kwargs):
+            proc = real_popen(cmd, *args, **kwargs)
+            if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == sys.executable:
+                spawned.append(proc)
+            return proc
+
+        monkeypatch.setattr(repl_mod.subprocess, "Popen", _spy_popen)
         done = threading.Event()
         unrelated = threading.Thread(target=done.wait, daemon=True)
         unrelated.start()
@@ -262,13 +288,12 @@ class TestReplTimeout:
             result = tool.execute(code="while True: pass")
             assert not result.success
             assert "timed out" in result.content
-            name = f"openjarvis-repl-{result.metadata['session_id']}"
-            workers = [t for t in threading.enumerate() if t.name == name]
-            for worker in workers:
-                worker.join(timeout=2)
-            assert not any(t.is_alive() for t in workers)
+            assert len(spawned) == 1
+            assert spawned[0].poll() is not None
+            assert result.metadata["session_id"]
             assert unrelated.is_alive()
         finally:
+            tool.close()
             done.set()
             unrelated.join(timeout=2)
 

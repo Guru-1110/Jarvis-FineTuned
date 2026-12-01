@@ -147,6 +147,7 @@ def _run_serve(
         MagicMock(return_value=memory_backend),
     )
 
+    monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
     monkeypatch.setattr(serve_mod, "load_config", lambda *a, **k: config)
     monkeypatch.setattr(serve_mod, "get_engine", lambda *a, **k: ("mock", engine))
     monkeypatch.setattr(serve_mod, "discover_engines", lambda *a, **k: {})

@@ -105,6 +105,16 @@ def _no_update_check(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _test_only_allowed_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test-only: allow Starlette's ``testserver`` Host in existing tests.
+
+    Production code never includes ``testserver`` in the Host allowlist.
+    Host-validation security tests must clear this via ``monkeypatch.delenv``.
+    """
+    monkeypatch.setenv("OPENJARVIS_ALLOWED_HOSTS", "testserver")
+
+
+@pytest.fixture(autouse=True)
 def _isolated_openjarvis_home(monkeypatch: pytest.MonkeyPatch) -> None:
     """Re-assert OPENJARVIS_HOME and clear load_config()'s cache per test.
 

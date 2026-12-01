@@ -31,6 +31,18 @@ except ImportError:
     raise ImportError("fastapi and pydantic are required for server routes")
 
 logger = logging.getLogger("openjarvis.server.agent_manager")
+
+
+def _server_deny_confirm(_prompt: str) -> bool:
+    """Deny tool confirmation in server mode.
+
+    Server-managed agents run unattended without an interactive user TTY,
+    so tools requiring confirmation cannot be approved safely.
+    """
+    logger.warning("tool confirmation required - not available in server mode")
+    return False
+
+
 _MEMORY_BACKEND_LOCK_SETUP = threading.Lock()
 _MCP_LOCK_SETUP = threading.Lock()
 
@@ -1031,7 +1043,7 @@ async def _stream_managed_agent(
                     max_turns=int(config.get("max_turns", 8)),
                     temperature=float(config.get("temperature", 0.3)),
                     interactive=True,
-                    confirm_callback=lambda _prompt: True,
+                    confirm_callback=_server_deny_confirm,
                 )
                 if resolved_toolkit.mcp_clients:
                     dr_agent._mcp_clients = resolved_toolkit.mcp_clients
@@ -1320,7 +1332,7 @@ async def _stream_managed_agent(
         tools=resolved_toolkit.instances,
         bus=bus,
         interactive=True,
-        confirm_callback=lambda _prompt: True,
+        confirm_callback=_server_deny_confirm,
         capability_policy=getattr(app_state, "capability_policy", None),
         rate_limiter=getattr(app_state, "rate_limiter", None),
         agent_id=agent_id,
@@ -1891,7 +1903,7 @@ def create_agent_manager_router(
                                     ),
                                     agent_id=agent_id,
                                     interactive=True,
-                                    confirm_callback=lambda _prompt: True,
+                                    confirm_callback=_server_deny_confirm,
                                 )
 
                                 def handler(text: str) -> str:
@@ -1974,7 +1986,7 @@ def create_agent_manager_router(
                                     ),
                                     agent_id=agent_id,
                                     interactive=True,
-                                    confirm_callback=lambda _prompt: True,
+                                    confirm_callback=_server_deny_confirm,
                                 )
                         bus = getattr(request.app.state, "bus", None)
                         if bus is None:

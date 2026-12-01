@@ -235,6 +235,7 @@ def test_serve_injects_memory_and_channel_backends_into_resolved_tools(
     monkeypatch.setattr(
         MemoryRegistry, "create", MagicMock(return_value=memory_backend)
     )
+    monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
     monkeypatch.setattr(serve_mod, "load_config", lambda *a, **k: config)
     monkeypatch.setattr(serve_mod, "inject_credentials", lambda: None)
     monkeypatch.setattr(serve_mod, "get_engine", lambda *a, **k: ("mock", engine))

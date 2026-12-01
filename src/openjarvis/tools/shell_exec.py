@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any, List
@@ -19,6 +21,88 @@ _MAX_TIMEOUT = 300
 
 # Default timeout (seconds)
 _DEFAULT_TIMEOUT = 30
+
+logger = logging.getLogger(__name__)
+
+# Keys that the model may pass through via env_passthrough.
+# Must also pass the blocklist and sensitive-name checks below.
+_ENV_PASSTHROUGH_ALLOWLIST: tuple[str, ...] = (
+    "VIRTUAL_ENV",
+    "CONDA_DEFAULT_ENV",
+    "GOPATH",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "JAVA_HOME",
+)
+
+# Prefixes always refused even if present on the allowlist (case-insensitive).
+_ENV_PASSTHROUGH_BLOCKLIST_PREFIXES: tuple[str, ...] = (
+    "LD_",
+    "DYLD_",
+    "PYTHONPATH",
+    "PYTHONHOME",
+)
+
+# Names containing sensitive substrings are always refused (case-insensitive).
+_SENSITIVE_NAME_RE: re.Pattern[str] = re.compile(
+    r"KEY|TOKEN|SECRET|PASSWORD",
+    re.IGNORECASE,
+)
+
+
+def _filter_env_passthrough(requested: Any) -> List[str]:
+    """Filter requested ``env_passthrough`` keys against security policy.
+
+    Check order (case-insensitive via ``key.upper()``):
+    1. Blocklist prefixes (``LD_*``, ``DYLD_*``, ``PYTHONPATH``, ``PYTHONHOME``)
+    2. Sensitive substrings (``KEY``, ``TOKEN``, ``SECRET``, ``PASSWORD``)
+    3. Explicit allowlist (``_ENV_PASSTHROUGH_ALLOWLIST``)
+
+    Non-list inputs and non-string entries are ignored with a warning.
+    Refused keys are logged by 64-char capped ``repr`` (or type) -- never values.
+    """
+    if not isinstance(requested, list):
+        logger.warning(
+            "env_passthrough ignored: expected list, got %s",
+            type(requested).__name__,
+        )
+        return []
+
+    allowlist_map = {
+        allowed.upper(): allowed for allowed in _ENV_PASSTHROUGH_ALLOWLIST
+    }
+    accepted: list[str] = []
+    for key in requested:
+        if not isinstance(key, str):
+            logger.warning(
+                "env_passthrough refused: non-string entry (%s)",
+                type(key).__name__,
+            )
+            continue
+
+        upper_key = key.upper()
+        safe_key = repr(key[:64])
+        if any(
+            upper_key.startswith(prefix)
+            for prefix in _ENV_PASSTHROUGH_BLOCKLIST_PREFIXES
+        ):
+            logger.warning(
+                "env_passthrough refused: %s (blocklisted prefix)",
+                safe_key,
+            )
+        elif _SENSITIVE_NAME_RE.search(upper_key):
+            logger.warning(
+                "env_passthrough refused: %s (sensitive name)",
+                safe_key,
+            )
+        elif upper_key not in allowlist_map:
+            logger.warning(
+                "env_passthrough refused: %s (not in allowlist)",
+                safe_key,
+            )
+        else:
+            accepted.append(allowlist_map[upper_key])
+    return accepted
 
 # Environment variables always passed through on every platform.
 _PORTABLE_ENV_KEYS = (
@@ -141,40 +225,13 @@ class ShellExecTool(BaseTool):
             if val is not None:
                 env[key] = val
 
-        env_passthrough: List[str] = params.get("env_passthrough") or []
-        for key in env_passthrough:
-            val = os.environ.get(key)
-            if val is not None:
-                env[key] = val
+        raw_passthrough = params.get("env_passthrough")
+        if raw_passthrough is not None:
+            for key in _filter_env_passthrough(raw_passthrough):
+                val = os.environ.get(key)
+                if val is not None:
+                    env[key] = val
 
-        try:
-            from openjarvis._rust_bridge import get_rust_module
-
-            _rust = get_rust_module()
-            output = _rust.ShellExecTool().execute(command, working_dir)
-            return ToolResult(
-                tool_name="shell_exec",
-                content=output or "(no output)",
-                success=True,
-                metadata={
-                    "returncode": 0,
-                    "timeout_used": timeout,
-                    "working_dir": working_dir,
-                },
-            )
-        except ImportError:
-            pass  # Fall through to subprocess below
-        except Exception as exc:
-            return ToolResult(
-                tool_name="shell_exec",
-                content=str(exc),
-                success=False,
-                metadata={
-                    "returncode": -1,
-                    "timeout_used": timeout,
-                    "working_dir": working_dir,
-                },
-            )
         try:
             result = subprocess.run(
                 command,

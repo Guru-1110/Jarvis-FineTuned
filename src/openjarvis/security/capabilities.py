@@ -68,9 +68,9 @@ class CapabilityPolicy:
     Checks whether an agent has the required capability to invoke a tool.
     Policy can be loaded from a JSON file or configured programmatically.
 
-    Default policy: if no explicit policy exists for an agent, all
-    capabilities are granted (open by default). Set ``default_deny=True``
-    to flip to deny-by-default.
+    Default policy: deny-by-default (``default_deny=True``) — if no explicit
+    policy grants a capability, access is denied. Set ``default_deny=False``
+    to flip to open-by-default.
 
     Uses the native backend when available and equivalent Python checks
     otherwise. Capability and resource patterns are case-sensitive, with
@@ -81,7 +81,7 @@ class CapabilityPolicy:
         self,
         *,
         policy_path: Optional[str] = None,
-        default_deny: bool = False,
+        default_deny: bool = True,
     ) -> None:
         self._policies: Dict[str, AgentPolicy] = {}
         self._default_deny = default_deny

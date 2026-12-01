@@ -50,7 +50,7 @@ def test_resource_pattern_semantics_match_native(pattern, resource, allowed):
 
 
 def test_empty_agent_explicit_denial_is_enforced():
-    policy = CapabilityPolicy()
+    policy = CapabilityPolicy(default_deny=False)
     policy.deny("", "*")
     assert policy.check("", "file:read") is False
 
@@ -88,7 +88,7 @@ class TestCapability:
 
 class TestCapabilityPolicy:
     def test_default_allow(self):
-        policy = CapabilityPolicy()
+        policy = CapabilityPolicy(default_deny=False)
         assert policy.check("agent1", "file:read")
         assert policy.check("agent1", "code:execute")
 
@@ -103,7 +103,7 @@ class TestCapabilityPolicy:
         assert not policy.check("agent1", "code:execute")
 
     def test_explicit_deny(self):
-        policy = CapabilityPolicy()
+        policy = CapabilityPolicy(default_deny=False)
         policy.deny("agent1", "code:execute")
         assert not policy.check("agent1", "code:execute")
         assert policy.check("agent1", "file:read")
