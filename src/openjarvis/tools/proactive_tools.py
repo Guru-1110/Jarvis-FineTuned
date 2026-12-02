@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
+from openjarvis.security.kill_switch import KillSwitchEngagedError
 from openjarvis.tools._stubs import ApprovalError, BaseTool, ToolSpec
 from openjarvis.tools.approval_store import (
     DECISION_ALWAYS_APPROVE,
@@ -323,7 +324,7 @@ class RecordDecisionTool(BaseTool):
                 success=False,
                 content=f"Action not found: {action_id}",
             )
-        except ApprovalError as exc:
+        except (ApprovalError, KillSwitchEngagedError) as exc:
             return ToolResult(
                 tool_name=self.spec.name,
                 success=False,
@@ -401,6 +402,10 @@ class ExecutePendingActionsTool(BaseTool):
 
     def execute(self, **params: Any) -> ToolResult:
         store = self._store or get_store()
+        ks = store._effective_kill_switch()
+        blocked = self._kill_switch_blocked(kill_switch=ks)
+        if blocked is not None:
+            return blocked
         store.expire_stale()
         action_ids: Optional[List[str]] = params.get("action_ids")
 
@@ -447,6 +452,17 @@ class ExecutePendingActionsTool(BaseTool):
                     }
                 )
                 continue
+            if ks.is_engaged() is True:
+                results.append(
+                    {
+                        "id": action.id,
+                        "action_type": action.action_type,
+                        "description": action.description,
+                        "success": False,
+                        "message": "Kill switch engaged: action aborted before execution.",
+                    }
+                )
+                break
             success, message = self._run_action(action)
             if success:
                 consumed, consume_detail = store.consume_approved(

@@ -80,6 +80,9 @@ class AgentSpawnTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         agent_type = params.get("agent_type", "")
         if not agent_type:
             return ToolResult(
@@ -155,6 +158,9 @@ class AgentSendTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         agent_id = params.get("agent_id", "")
         message = params.get("message", "")
 
@@ -291,6 +297,9 @@ class AgentKillTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         agent_id = params.get("agent_id", "")
 
         if not agent_id:

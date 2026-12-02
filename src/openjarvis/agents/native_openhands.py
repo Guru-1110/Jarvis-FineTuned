@@ -301,6 +301,14 @@ class NativeOpenHandsAgent(ToolUsingAgent):
 
         # If URL content was inlined, skip the tool loop -- just summarize directly
         if url_expanded:
+            paused = self._check_kill_switch_pause(
+                turns=0,
+                tool_results=[],
+                messages=[],
+                context=context,
+            )
+            if paused is not None:
+                return paused
             direct_messages: list[Message] = [
                 Message(
                     role=Role.SYSTEM,
@@ -360,6 +368,15 @@ class NativeOpenHandsAgent(ToolUsingAgent):
         _thought_sigs: dict[str, bytes] = {}
 
         for _turn in range(self._max_turns):
+            paused = self._check_kill_switch_pause(
+                turns=turns,
+                tool_results=all_tool_results,
+                messages=messages,
+                context=context,
+                metadata=total_usage,
+            )
+            if paused is not None:
+                return paused
             turns += 1
             # Truncate before every generate call -- tool results may have
             # expanded the context beyond what the model supports.
@@ -412,6 +429,15 @@ class NativeOpenHandsAgent(ToolUsingAgent):
                     )
                 )
                 for tc in native_calls:
+                    paused = self._check_kill_switch_pause(
+                        turns=turns,
+                        tool_results=all_tool_results,
+                        messages=messages,
+                        context=context,
+                        metadata=total_usage,
+                    )
+                    if paused is not None:
+                        return paused
                     tool_result = self._executor.execute(tc)
                     all_tool_results.append(tool_result)
                     obs_text = tool_result.content

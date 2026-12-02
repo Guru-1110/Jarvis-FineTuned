@@ -35,6 +35,9 @@ class MCPToolAdapter(BaseTool):
 
     def execute(self, **params: Any) -> ToolResult:
         """Execute the remote MCP tool and return a ToolResult."""
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         try:
             result = self._client.call_tool(self._spec.name, params)
             content_parts = result.get("content", [])

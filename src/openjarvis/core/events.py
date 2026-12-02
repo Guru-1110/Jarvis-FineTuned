@@ -22,6 +22,19 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
+_PREV_EVENT_TYPE = globals().get("EventType")
+
+
+def _preserve_enum(existing: Any, candidate: type[Enum]) -> Any:
+    if (
+        isinstance(existing, type)
+        and issubclass(existing, Enum)
+        and list(existing.__members__) == list(candidate.__members__)
+    ):
+        return existing
+    return candidate
+
+
 class EventType(str, Enum):
     """Supported event categories."""
 
@@ -53,6 +66,8 @@ class EventType(str, Enum):
     TAINT_VIOLATION = "taint_violation"
     RATE_LIMITED = "rate_limited"
     AUDIT_EVENT = "audit_event"
+    KILL_SWITCH_ACTIVATED = "kill_switch_activated"
+    KILL_SWITCH_RELEASED = "kill_switch_released"
     # Phase 15 — Workflow, Skills, Sessions
     WORKFLOW_START = "workflow_start"
     WORKFLOW_NODE_START = "workflow_node_start"
@@ -86,6 +101,9 @@ class EventType(str, Enum):
     FEEDBACK_RECEIVED = "feedback_received"
 
 
+EventType = _preserve_enum(_PREV_EVENT_TYPE, EventType)
+
+
 @dataclass(slots=True)
 class Event:
     """A single event published on the bus."""
@@ -111,6 +129,10 @@ _UNREDACTED_AUDIT_IDS = frozenset(
         "row_hash",
         "approval_id",
         "risk_tier",
+        "state",
+        "engaged",
+        "activated_at",
+        "released_at",
     }
 )
 
@@ -177,7 +199,11 @@ class EventBus:
         Returns the published ``Event`` instance.
         """
         payload = dict(data) if data else {}
-        if event_type == EventType.AUDIT_EVENT:
+        if event_type in (
+            EventType.AUDIT_EVENT,
+            EventType.KILL_SWITCH_ACTIVATED,
+            EventType.KILL_SWITCH_RELEASED,
+        ):
             payload = _sanitize_audit_payload(payload)
         event = Event(event_type=event_type, timestamp=time.time(), data=payload)
 

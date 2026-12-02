@@ -114,6 +114,18 @@ def tavily_search_context(
     max_results: int = 5,
 ) -> Dict[str, Any]:
     """Run OpenJarvis WebSearchTool and return accounting-friendly metadata."""
+    from openjarvis.security.kill_switch import get_kill_switch
+
+    if get_kill_switch().is_engaged():
+        return {
+            "text": "Tool execution blocked: kill switch engaged.",
+            "success": False,
+            "engine": "kill_switch",
+            "credits": 0,
+            "cost_usd": 0.0,
+            "n_searches": 0,
+            "error": "Tool execution blocked: kill switch engaged.",
+        }
     from openjarvis.tools.web_search import WebSearchTool
 
     tool = WebSearchTool(max_results=max_results)
@@ -1328,6 +1340,9 @@ class LocalCloudAgent(BaseAgent):
         context: Optional[AgentContext] = None,
         **kwargs: Any,
     ) -> AgentResult:
+        paused = self._check_kill_switch_pause(turns=0, context=context)
+        if paused is not None:
+            return paused
         denied = self._execution_denied_result(
             self._required_capabilities_for_run(context),
             operation="hybrid_agent_run",

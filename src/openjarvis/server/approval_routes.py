@@ -5,6 +5,10 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Optional
 
+from openjarvis.security.kill_switch import (
+    KillSwitchEngagedError,
+    get_kill_switch,
+)
 from openjarvis.security.types import (
     AuditEvent,
     AuditEventType,
@@ -147,10 +151,42 @@ async def approve_action(
         getattr(store, "_audit_logger", None) is audit_logger
         and audit_logger is not None
     )
+    ks = getattr(getattr(request, "app", None), "state", None)
+    ks = getattr(ks, "kill_switch", None) or get_kill_switch()
+    if ks.is_engaged():
+        _emit_route_audit(
+            audit_logger,
+            bus,
+            AuditEventType.TOOL_CALL_DENIED,
+            action=snapshot,
+            action_id=action_id,
+            outcome="http_423",
+            reason="KILL_SWITCH",
+            error_code="KillSwitchEngaged",
+            actor=actor,
+        )
+        raise HTTPException(
+            status_code=423,
+            detail="Kill switch engaged; approvals cannot be granted until released.",
+        )
     try:
         updated = store.approve_action(
             action_id, expected_hash=expected_hash, actor=actor
         )
+    except KillSwitchEngagedError as exc:
+        if not store_logs_audit:
+            _emit_route_audit(
+                audit_logger,
+                bus,
+                AuditEventType.TOOL_CALL_DENIED,
+                action=snapshot,
+                action_id=action_id,
+                outcome="http_423",
+                reason="KILL_SWITCH",
+                error_code="KillSwitchEngaged",
+                actor=actor,
+            )
+        raise HTTPException(status_code=423, detail=str(exc)) from exc
     except KeyError as exc:
         _emit_route_audit(
             audit_logger,

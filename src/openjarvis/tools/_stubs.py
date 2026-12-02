@@ -328,6 +328,26 @@ class ToolSpec:
 # ---------------------------------------------------------------------------
 
 
+def kill_switch_blocked_result(
+    tool_name: str,
+    *,
+    content: str = "Tool execution blocked: kill switch engaged.",
+    kill_switch: Any = None,
+) -> Optional[ToolResult]:
+    """Return a failure ToolResult when the global kill switch is engaged."""
+    from openjarvis.security.kill_switch import get_kill_switch
+
+    ks = kill_switch if kill_switch is not None else get_kill_switch()
+    if ks.is_engaged() is True:
+        return ToolResult(
+            tool_name=tool_name,
+            content=content,
+            success=False,
+            metadata={"kill_switch_engaged": True},
+        )
+    return None
+
+
 class BaseTool(ABC):
     """Base class for all tool implementations.
 
@@ -346,6 +366,18 @@ class BaseTool(ABC):
     @abstractmethod
     def execute(self, **params: Any) -> ToolResult:
         """Execute the tool with the given parameters."""
+
+    def _kill_switch_blocked(
+        self,
+        *,
+        content: str = "Tool execution blocked: kill switch engaged.",
+        kill_switch: Any = None,
+    ) -> Optional[ToolResult]:
+        """Defense-in-depth kill-switch check for direct ``tool.execute()`` calls."""
+        name = getattr(self, "tool_id", "") or self.spec.name
+        return kill_switch_blocked_result(
+            name, content=content, kill_switch=kill_switch
+        )
 
     def to_openai_function(self) -> Dict[str, Any]:
         """Convert to OpenAI function-calling format."""
@@ -368,6 +400,20 @@ class BaseTool(ABC):
 # ---------------------------------------------------------------------------
 # ToolExecutor — dispatch engine for tool calls
 # ---------------------------------------------------------------------------
+
+
+def _execute_with_cancel_event(
+    cancel_event: Optional[threading.Event],
+    function: Callable[..., Any],
+    /,
+    **params: Any,
+) -> Any:
+    if cancel_event is None:
+        return function(**params)
+    from openjarvis.security.kill_switch import bind_cancel_event
+
+    with bind_cancel_event(cancel_event):
+        return function(**params)
 
 
 class ToolExecutor:
@@ -398,6 +444,7 @@ class ToolExecutor:
         source_run: str = "",
         queue_unapproved: bool = False,
         audit_logger: Optional[Any] = None,
+        kill_switch: Optional[Any] = None,
     ) -> None:
         self._tools: Dict[str, BaseTool] = {t.spec.name: t for t in tools}
         self._bus = bus
@@ -413,6 +460,7 @@ class ToolExecutor:
         self._source_run = source_run or agent_id
         self._queue_unapproved = queue_unapproved
         self._audit_logger = audit_logger
+        self._kill_switch = kill_switch
         # Running taint accumulated across this executor's tool calls. Data
         # detected as PII/secret in one tool's output taints every later call,
         # so a sink-policy violation (e.g. secret -> http_request) is caught
@@ -565,11 +613,81 @@ class ToolExecutor:
             self._bus.publish_audit_event(payload)
         return True
 
+    def _effective_kill_switch(self) -> Any:
+        if self._kill_switch is not None:
+            return self._kill_switch
+        from openjarvis.security.kill_switch import get_kill_switch
+
+        return get_kill_switch()
+
+    def _kill_switch_denied(
+        self,
+        tool_name: str,
+        *,
+        target: str = "",
+        risk_tier: str = "",
+        approval_id: str = "",
+        action_hash: str = "",
+        params: Any = None,
+        aborted: bool = False,
+    ) -> ToolResult:
+        from openjarvis.security.types import AuditEventType
+
+        self._emit_audit(
+            AuditEventType.TOOL_CALL_DENIED,
+            tool_name=tool_name,
+            target=target,
+            risk_tier=risk_tier,
+            approval_id=approval_id,
+            action_hash=action_hash,
+            outcome="denied",
+            reason="KILL_SWITCH",
+            error_code="KillSwitchEngaged",
+            params=params,
+        )
+        msg = (
+            "Tool execution aborted: kill switch engaged."
+            if aborted
+            else "Tool execution blocked: kill switch engaged."
+        )
+        return ToolResult(
+            tool_name=tool_name,
+            content=msg,
+            success=False,
+            metadata={"kill_switch_engaged": True},
+        )
+
     def execute(self, tool_call: ToolCall) -> ToolResult:
         """Parse arguments, dispatch to tool, measure latency, emit events."""
         from openjarvis.security.types import AuditEventType, redact
 
         tool = self._tools.get(tool_call.name)
+        ks = self._effective_kill_switch()
+        if ks.is_engaged():
+            preview_params: Any = {}
+            if tool_call.arguments:
+                try:
+                    preview_params = json.loads(tool_call.arguments)
+                except (json.JSONDecodeError, TypeError):
+                    preview_params = {"raw_arguments": tool_call.arguments}
+            preview_target = (
+                extract_action_target(preview_params)
+                if isinstance(preview_params, dict)
+                else ""
+            )
+            preview_tier = (
+                infer_risk_tier(tool_call.name, spec=tool.spec)
+                if tool is not None
+                else infer_risk_tier(tool_call.name)
+            )
+            return self._kill_switch_denied(
+                tool_call.name,
+                target=preview_target,
+                risk_tier=preview_tier,
+                params=preview_params,
+                aborted=False,
+            )
+
         if tool is None:
             self._emit_audit(
                 AuditEventType.TOOL_CALL_DENIED,
@@ -1021,6 +1139,17 @@ class ToolExecutor:
                         metadata={"approval_request": approval_req.to_dict()},
                     )
 
+        if ks.is_engaged():
+            return self._kill_switch_denied(
+                tool_call.name,
+                target=extract_action_target(params),
+                risk_tier=tier,
+                approval_id=approval_id or "",
+                action_hash=approval_req.action_hash if approval_req else "",
+                params=params,
+                aborted=False,
+            )
+
         req_info = approval_req or self.build_approval_request(
             tool_call.name, params, tool=tool
         )
@@ -1061,12 +1190,30 @@ class ToolExecutor:
                 },
             )
 
-        # Execute with timeout
+        # Execute with timeout and cooperative kill-switch cancellation
         timeout = tool.spec.timeout_seconds or self._default_timeout
         # perf_counter: time.time() is ~16 ms on Windows; fast tools read as 0 s.
         t0 = time.perf_counter()
         exec_error_code = ""
-        future = _TOOL_RUNNER.submit(tool.execute, **params)
+        aborted_by_kill_switch = False
+        done_or_cancel = threading.Event()
+
+        def _on_kill_switch() -> None:
+            done_or_cancel.set()
+            cancel_fn = getattr(tool, "cancel", None)
+            if callable(cancel_fn):
+                try:
+                    cancel_fn()
+                except Exception:
+                    pass
+
+        ks.register_cancel_hook(_on_kill_switch)
+        future = _TOOL_RUNNER.submit(
+            lambda **kw: _execute_with_cancel_event(
+                ks.cancel_event, tool.execute, **kw
+            ),
+            **params,
+        )
         try:
             if future is None:
                 exec_error_code = "CapacityExhausted"
@@ -1079,7 +1226,33 @@ class ToolExecutor:
                     success=False,
                 )
             else:
-                result = future.result(timeout=timeout)
+                future.add_done_callback(lambda _f: done_or_cancel.set())
+                deadline = time.monotonic() + float(timeout)
+                while not future.done():
+                    if ks.is_engaged():
+                        aborted_by_kill_switch = True
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise concurrent.futures.TimeoutError()
+                    done_or_cancel.wait(timeout=min(remaining, 0.25))
+                if aborted_by_kill_switch:
+                    future.cancel()
+                    cancel_fn = getattr(tool, "cancel", None)
+                    if callable(cancel_fn):
+                        try:
+                            cancel_fn()
+                        except Exception:
+                            pass
+                    exec_error_code = "KillSwitchEngaged"
+                    result = ToolResult(
+                        tool_name=tool_call.name,
+                        content="Tool execution aborted: kill switch engaged.",
+                        success=False,
+                        metadata={"kill_switch_engaged": True},
+                    )
+                else:
+                    result = future.result(timeout=0)
         except concurrent.futures.TimeoutError:
             # This succeeds for queued work. Python cannot stop an already-running
             # function, but the bounded daemon runner prevents it from spawning an
@@ -1103,11 +1276,26 @@ class ToolExecutor:
                 content=f"Tool execution error: {redact(exc)}",
                 success=False,
             )
+        finally:
+            ks.unregister_cancel_hook(_on_kill_switch)
         latency = time.perf_counter() - t0
         result.latency_seconds = latency
         result.metadata["arguments"] = params
 
-        if result.success:
+        if aborted_by_kill_switch:
+            self._emit_audit(
+                AuditEventType.TOOL_CALL_DENIED,
+                tool_name=tool_call.name,
+                target=req_info.target,
+                risk_tier=req_info.risk_tier,
+                approval_id=approval_id or "",
+                action_hash=req_info.action_hash,
+                outcome="denied",
+                reason="KILL_SWITCH",
+                error_code="KillSwitchEngaged",
+                params=params,
+            )
+        elif result.success:
             self._emit_audit(
                 AuditEventType.TOOL_CALL_SUCCEEDED,
                 tool_name=tool_call.name,
@@ -1338,4 +1526,5 @@ __all__ = [
     "compute_action_hash",
     "extract_action_target",
     "infer_risk_tier",
+    "kill_switch_blocked_result",
 ]

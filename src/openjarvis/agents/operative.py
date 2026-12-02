@@ -128,6 +128,15 @@ class OperativeAgent(ToolUsingAgent):
         }
 
         for _turn in range(self._max_turns):
+            paused = self._check_kill_switch_pause(
+                turns=turns,
+                tool_results=all_tool_results,
+                messages=messages,
+                context=context,
+                metadata=total_usage,
+            )
+            if paused is not None:
+                return paused
             turns += 1
 
             if self._loop_guard:
@@ -166,6 +175,15 @@ class OperativeAgent(ToolUsingAgent):
             )
 
             for tc in tool_calls:
+                paused = self._check_kill_switch_pause(
+                    turns=turns,
+                    tool_results=all_tool_results,
+                    messages=messages,
+                    context=context,
+                    metadata=total_usage,
+                )
+                if paused is not None:
+                    return paused
                 # Loop guard check
                 if self._loop_guard:
                     verdict = self._loop_guard.check_call(tc.name, tc.arguments)

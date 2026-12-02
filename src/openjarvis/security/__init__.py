@@ -14,12 +14,13 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class SecurityContext:
-    """Result of setup_security() — wrapped engine, policy, audit."""
+    """Result of setup_security() — wrapped engine, policy, audit, kill switch."""
 
     engine: Any
     capability_policy: Any = None
     audit_logger: Any = None
     rate_limiter: Any = None
+    kill_switch: Any = None
 
 
 def setup_security(
@@ -125,11 +126,28 @@ def setup_security(
     except Exception as exc:
         logger.debug("Failed to set up audit logger: %s", exc)
 
+    # Kill switch (process-wide singleton, binds runtime audit & bus)
+    kill_switch = None
+    try:
+        from openjarvis.security.kill_switch import get_kill_switch
+
+        kill_switch = get_kill_switch()
+        kill_switch.bind(audit_logger=audit, bus=bus)
+        if kill_switch.is_engaged():
+            logger.warning(
+                "Global kill switch is ACTIVE at startup (%s); "
+                "agents, jobs, and tools will remain paused until explicitly released.",
+                kill_switch.status().get("reason") or "persisted state",
+            )
+    except Exception as exc:
+        logger.debug("Failed to wire kill switch: %s", exc)
+
     return SecurityContext(
         engine=engine,
         capability_policy=cap_policy,
         audit_logger=audit,
         rate_limiter=rate_limiter,
+        kill_switch=kill_switch,
     )
 
 
@@ -138,6 +156,8 @@ __all__ = [
     "BaseScanner",
     "DEFAULT_SENSITIVE_PATTERNS",
     "GuardrailsEngine",
+    "KillSwitch",
+    "KillSwitchEngagedError",
     "PIIScanner",
     "RedactionMode",
     "ScanFinding",
@@ -150,6 +170,7 @@ __all__ = [
     "ThreatLevel",
     "check_ssrf",
     "filter_sensitive_paths",
+    "get_kill_switch",
     "is_private_ip",
     "is_sensitive_file",
     "setup_security",
@@ -163,6 +184,11 @@ _LAZY_EXPORTS = {
         "DEFAULT_SENSITIVE_PATTERNS",
     ),
     "GuardrailsEngine": ("openjarvis.security.guardrails", "GuardrailsEngine"),
+    "KillSwitch": ("openjarvis.security.kill_switch", "KillSwitch"),
+    "KillSwitchEngagedError": (
+        "openjarvis.security.kill_switch",
+        "KillSwitchEngagedError",
+    ),
     "PIIScanner": ("openjarvis.security.scanner", "PIIScanner"),
     "RedactionMode": ("openjarvis.security.types", "RedactionMode"),
     "ScanFinding": ("openjarvis.security.types", "ScanFinding"),
@@ -180,6 +206,7 @@ _LAZY_EXPORTS = {
         "openjarvis.security.file_policy",
         "filter_sensitive_paths",
     ),
+    "get_kill_switch": ("openjarvis.security.kill_switch", "get_kill_switch"),
     "is_private_ip": ("openjarvis.security.ssrf", "is_private_ip"),
     "is_sensitive_file": ("openjarvis.security.file_policy", "is_sensitive_file"),
 }

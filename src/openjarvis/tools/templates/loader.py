@@ -190,6 +190,9 @@ class ToolTemplate(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         action_type = self._action.get("type", "python")
 
         try:
@@ -237,6 +240,9 @@ class ToolTemplate(BaseTool):
 
     def _execute_shell(self, params: Dict[str, Any]) -> ToolResult:
         """Execute a shell command (requires code:execute capability)."""
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         cmd_template = self._action.get("command", "")
         if not cmd_template:
             return ToolResult(

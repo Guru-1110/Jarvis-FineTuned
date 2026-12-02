@@ -15,6 +15,8 @@ import logging
 import os
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import Any, List, Optional
 
@@ -26,6 +28,7 @@ from openjarvis.core.types import ToolResult
 from openjarvis.engine._stubs import InferenceEngine
 
 logger = logging.getLogger(__name__)
+_STDLIB_SUBPROCESS_RUN = subprocess.run
 
 # Sentinel markers for parsing subprocess output
 _OUTPUT_START = "---OPENJARVIS_OUTPUT_START---"
@@ -171,6 +174,9 @@ class ClaudeCodeAgent(BaseAgent):
         Spawns ``node index.mjs``, writes a JSON request to stdin, and
         reads sentinel-delimited JSON output from stdout.
         """
+        paused = self._check_kill_switch_pause(turns=0, context=context)
+        if paused is not None:
+            return paused
         denied = self._execution_denied_result()
         if denied is not None:
             return denied
@@ -188,15 +194,77 @@ class ClaudeCodeAgent(BaseAgent):
             "session_id": self._session_id,
         }
 
+        payload_str = json.dumps(request)
+        ks = self._effective_kill_switch()
+        cancelled_by_ks = False
         try:
-            proc = subprocess.run(
-                [self._node_executable, "index.mjs"],
-                cwd=str(runner_dir),
-                input=json.dumps(request),
-                capture_output=True,
-                text=True,
-                timeout=self._timeout,
-            )
+            if subprocess.run is not _STDLIB_SUBPROCESS_RUN:
+                proc = subprocess.run(
+                    [self._node_executable, "index.mjs"],
+                    cwd=str(runner_dir),
+                    input=payload_str,
+                    capture_output=True,
+                    text=True,
+                    timeout=self._timeout,
+                )
+            else:
+                child = subprocess.Popen(
+                    [self._node_executable, "index.mjs"],
+                    cwd=str(runner_dir),
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                comm_box: dict[str, Any] = {}
+                done_ev = threading.Event()
+
+                def _communicate() -> None:
+                    try:
+                        out, err = child.communicate(input=payload_str)
+                        comm_box["stdout"] = out
+                        comm_box["stderr"] = err
+                    except BaseException as exc:
+                        comm_box["exc"] = exc
+                    finally:
+                        done_ev.set()
+
+                t = threading.Thread(target=_communicate, daemon=True)
+                t.start()
+                deadline = time.monotonic() + float(self._timeout)
+                while not done_ev.is_set():
+                    if ks.is_engaged():
+                        cancelled_by_ks = True
+                        try:
+                            child.kill()
+                        except OSError:
+                            pass
+                        done_ev.wait(timeout=1.0)
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        try:
+                            child.kill()
+                        except OSError:
+                            pass
+                        done_ev.wait(timeout=1.0)
+                        raise subprocess.TimeoutExpired(
+                            cmd=[self._node_executable, "index.mjs"],
+                            timeout=self._timeout,
+                        )
+                    done_ev.wait(timeout=min(remaining, 0.25))
+                if cancelled_by_ks:
+                    paused = self._check_kill_switch_pause(turns=1, context=context)
+                    if paused is not None:
+                        return paused
+                if "exc" in comm_box:
+                    raise comm_box["exc"]
+                proc = subprocess.CompletedProcess(
+                    args=[self._node_executable, "index.mjs"],
+                    returncode=child.returncode if child.returncode is not None else -1,
+                    stdout=comm_box.get("stdout", ""),
+                    stderr=comm_box.get("stderr", ""),
+                )
         except subprocess.TimeoutExpired:
             self._emit_turn_end(turns=1, error=True)
             return AgentResult(

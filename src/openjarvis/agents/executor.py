@@ -7,6 +7,7 @@ import logging
 import threading
 import time
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from openjarvis.agents._stubs import AgentResult
 from openjarvis.agents.errors import (
@@ -36,9 +37,16 @@ _MAX_RETRIES = 3
 _AGENT_TICK_DEFAULT_MODEL = "gemma4:31b"
 
 
+class _KillSwitchPausedError(AgentTickError):
+    """Control-flow signal when a managed tick pauses due to the global kill switch."""
+
+    retryable = False
+
+
 def _should_retry_empty_result(result: AgentResult) -> bool:
     """Retry only a genuinely empty turn with no completed tool effects."""
-
+    if getattr(result, "metadata", {}).get("paused_by_kill_switch"):
+        return False
     return not (result.content or "").strip() and not result.tool_results
 
 
@@ -121,12 +129,21 @@ class AgentExecutor:
         event_bus: EventBus,
         system: Any = None,
         trace_store: Any = None,
+        kill_switch: Any = None,
     ) -> None:
         self._system = system
         self._manager = manager
         self._bus = event_bus
         self._trace_store = trace_store
+        self._kill_switch = kill_switch
         self._toolkit_local = threading.local()
+
+    def _effective_kill_switch(self) -> Any:
+        if self._kill_switch is not None:
+            return self._kill_switch
+        from openjarvis.security.kill_switch import get_kill_switch
+
+        return get_kill_switch()
 
     def set_system(self, system: Any) -> None:
         """Deferred system injection — called after JarvisSystem is constructed."""
@@ -221,6 +238,34 @@ class AgentExecutor:
         guard — bailing out with no end_tick(), leaving the agent stuck in
         ``status='running'`` forever.
         """
+        ks = self._effective_kill_switch()
+        if ks.is_engaged():
+            logger.info(
+                "Skipping tick for agent %s: global kill switch engaged",
+                agent_id,
+            )
+            try:
+                self._manager.save_checkpoint(
+                    agent_id,
+                    f"killswitch-{uuid4().hex[:8]}",
+                    {"stage": "pre_tick"},
+                    {"paused_by": "kill_switch"},
+                )
+                self._manager.pause_agent(agent_id)
+            except Exception:
+                pass
+            self._set_activity(agent_id, "Paused by kill switch")
+            if self._bus is not None:
+                self._bus.publish(
+                    EventType.AGENT_CHECKPOINT_SAVED,
+                    {"agent_id": agent_id, "paused_by": "kill_switch"},
+                )
+                self._bus.publish(
+                    EventType.AGENT_TICK_END,
+                    {"agent_id": agent_id, "duration": 0.0, "status": "paused"},
+                )
+            return
+
         if lock_already_held:
             self._set_activity(agent_id, "Preparing tick...")
         else:
@@ -315,11 +360,18 @@ class AgentExecutor:
     def _run_with_retries(self, agent: dict) -> AgentResult:
         """Invoke the agent, retrying on RetryableError up to _MAX_RETRIES."""
         last_error: AgentTickError | None = None
+        ks = self._effective_kill_switch()
 
         for attempt in range(_MAX_RETRIES):
+            if ks.is_engaged():
+                raise _KillSwitchPausedError("Paused by global kill switch")
             try:
                 return self._invoke_agent(agent)
+            except _KillSwitchPausedError:
+                raise
             except AgentTickError as e:
+                if ks.is_engaged():
+                    raise _KillSwitchPausedError("Paused by global kill switch") from e
                 if not e.retryable or attempt == _MAX_RETRIES - 1:
                     raise
                 last_error = e
@@ -332,8 +384,11 @@ class AgentExecutor:
                     delay,
                     e,
                 )
-                time.sleep(delay)
+                if ks.wait_cancelled(delay):
+                    raise _KillSwitchPausedError("Paused by global kill switch") from e
             except Exception as e:
+                if ks.is_engaged():
+                    raise _KillSwitchPausedError("Paused by global kill switch") from e
                 classified = classify_error(e)
                 if not classified.retryable or attempt == _MAX_RETRIES - 1:
                     raise classified from e
@@ -346,7 +401,8 @@ class AgentExecutor:
                     delay,
                     e,
                 )
-                time.sleep(delay)
+                if ks.wait_cancelled(delay):
+                    raise _KillSwitchPausedError("Paused by global kill switch") from e
 
         # Should not reach here, but just in case
         raise last_error or FatalError("max retries exhausted")
@@ -623,6 +679,7 @@ class AgentExecutor:
             bus=self._bus,
             capability_policy=getattr(self._system, "capability_policy", None),
             rate_limiter=getattr(self._system, "rate_limiter", None),
+            kill_switch=self._effective_kill_switch(),
             agent_id=agent["id"],
         )
 
@@ -692,6 +749,14 @@ class AgentExecutor:
         from openjarvis.agents._stubs import AgentContext
 
         agent_ctx = AgentContext()
+        agent_ctx.metadata["agent_manager"] = self._manager
+        agent_ctx.metadata["agent_id"] = agent["id"]
+        try:
+            latest_cp = self._manager.get_latest_checkpoint(agent["id"])
+            if latest_cp is not None:
+                agent_ctx.metadata["checkpoint"] = latest_cp
+        except Exception:
+            pass
         memory_results = []
 
         if (
@@ -812,6 +877,60 @@ class AgentExecutor:
         duration: float,
     ) -> None:
         """Update agent state after tick completion or failure."""
+        paused_by_kill_switch = isinstance(error, _KillSwitchPausedError) or (
+            result is not None
+            and bool(getattr(result, "metadata", {}).get("paused_by_kill_switch"))
+        )
+        if paused_by_kill_switch:
+            logger.info(
+                "Tick paused by kill switch for agent %s after %.2fs",
+                agent_id,
+                duration,
+            )
+            ckpt_meta = (
+                getattr(result, "metadata", {}).get("checkpoint")
+                if result is not None
+                else None
+            )
+            try:
+                latest = self._manager.get_latest_checkpoint(agent_id)
+                if (
+                    latest is None
+                    or (latest.get("tool_state") or {}).get("paused_by")
+                    != "kill_switch"
+                ):
+                    self._manager.save_checkpoint(
+                        agent_id,
+                        f"killswitch-{uuid4().hex[:8]}",
+                        {
+                            "turns": getattr(result, "turns", 0) if result else 0,
+                            "messages": (
+                                ckpt_meta.get("messages", [])
+                                if isinstance(ckpt_meta, dict)
+                                else []
+                            ),
+                        },
+                        {"paused_by": "kill_switch"},
+                    )
+            except Exception:
+                pass
+            self._manager.pause_agent(agent_id)
+            self._set_activity(agent_id, "Paused by kill switch")
+            self._bus.publish(
+                EventType.AGENT_CHECKPOINT_SAVED,
+                {"agent_id": agent_id, "paused_by": "kill_switch"},
+            )
+            self._bus.publish(
+                EventType.AGENT_TICK_END,
+                {
+                    "agent_id": agent_id,
+                    "duration": duration,
+                    "status": "paused",
+                    "reason": "KILL_SWITCH",
+                },
+            )
+            return
+
         self._set_activity(agent_id, "Finalizing...")
         if error is None:
             # Success
@@ -968,11 +1087,17 @@ class AgentExecutor:
                 )
             )
 
+        paused_by_ks = isinstance(error, _KillSwitchPausedError) or (
+            result is not None
+            and bool(getattr(result, "metadata", {}).get("paused_by_kill_switch"))
+        )
         metadata: dict[str, Any] = {}
-        if error is not None:
+        if error is not None and not paused_by_ks:
             metadata["error_detail"] = self._build_error_detail(error)
 
-        outcome = "success" if error is None else "error"
+        outcome = (
+            "paused" if paused_by_ks else ("success" if error is None else "error")
+        )
         trace = Trace(
             agent=agent_id,
             query=agent.get("summary_memory", "")[:200],

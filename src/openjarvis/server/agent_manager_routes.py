@@ -1715,9 +1715,19 @@ def create_agent_manager_router(
         return {"status": "paused"}
 
     @agents_router.post("/{agent_id}/resume")
-    async def resume_agent(agent_id: str):
+    async def resume_agent(agent_id: str, request: Request):
         if not manager.get_agent(agent_id):
             raise HTTPException(status_code=404, detail="Agent not found")
+        from openjarvis.security.kill_switch import get_kill_switch
+
+        ks = getattr(request.app.state, "kill_switch", None) or get_kill_switch()
+        if ks.is_engaged():
+            raise HTTPException(
+                status_code=423,
+                detail=(
+                    "Global kill switch is engaged; cannot resume agent until released."
+                ),
+            )
         manager.resume_agent(agent_id)
         return {"status": "idle"}
 
@@ -1728,6 +1738,14 @@ def create_agent_manager_router(
             raise HTTPException(status_code=404, detail="Agent not found")
         if agent["status"] == "archived":
             raise HTTPException(status_code=400, detail="Agent is archived")
+        from openjarvis.security.kill_switch import get_kill_switch
+
+        ks = getattr(request.app.state, "kill_switch", None) or get_kill_switch()
+        if ks.is_engaged():
+            raise HTTPException(
+                status_code=423,
+                detail="Global kill switch is engaged; agent runs are paused.",
+            )
 
         # Auto-recover from error/needs_attention state
         if agent["status"] in ("error", "needs_attention"):
@@ -1756,6 +1774,7 @@ def create_agent_manager_router(
                     manager=manager,
                     event_bus=server_bus,
                     trace_store=_ts,
+                    kill_switch=ks,
                 )
                 system = _make_lightweight_system(
                     server_engine,
@@ -2104,6 +2123,17 @@ def create_agent_manager_router(
 
         stream_tick_acquired = False
         stream_engine = None
+        if req.stream or req.mode == "immediate":
+            from openjarvis.security.kill_switch import get_kill_switch
+
+            msg_ks = (
+                getattr(request.app.state, "kill_switch", None) or get_kill_switch()
+            )
+            if msg_ks.is_engaged():
+                raise HTTPException(
+                    status_code=423,
+                    detail="Global kill switch is engaged; agent runs are paused.",
+                )
         if req.stream:
             stream_engine = getattr(request.app.state, "engine", None)
             if stream_engine is not None:
@@ -2152,10 +2182,12 @@ def create_agent_manager_router(
                 )
                 try:
                     _ts2 = getattr(_app_state, "trace_store", None)
+                    _ks2 = getattr(_app_state, "kill_switch", None)
                     executor = AgentExecutor(
                         manager=manager,
                         event_bus=_srv_bus,
                         trace_store=_ts2,
+                        kill_switch=_ks2,
                     )
                     system = _make_lightweight_system(
                         _srv_engine,

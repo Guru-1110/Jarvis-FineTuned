@@ -241,12 +241,14 @@ class ApprovalStore:
         *,
         audit_logger: Optional[Any] = None,
         bus: Optional[Any] = None,
+        kill_switch: Optional[Any] = None,
     ) -> None:
         if not db_path:
             db_path = str(get_config_dir() / "approvals.db")
         self._db_path = db_path
         self._audit_logger = audit_logger
         self._bus = bus
+        self._kill_switch = kill_switch
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._db_lock = threading.RLock()
         self._conn = sqlite3.connect(db_path, check_same_thread=False, timeout=30.0)
@@ -321,6 +323,46 @@ class ApprovalStore:
                 self._conn.execute(ddl)
 
     # -- Audit integration ---------------------------------------------------
+
+    def _effective_kill_switch(self) -> Any:
+        if self._kill_switch is not None:
+            return self._kill_switch
+        from openjarvis.security.kill_switch import get_kill_switch
+
+        return get_kill_switch()
+
+    def _reject_if_kill_switch_engaged(
+        self,
+        *,
+        action_id: str,
+        default_action_type: str,
+        outcome: str,
+        message: str,
+        action_type: Optional[str] = None,
+        payload: Optional[Dict[str, Any]] = None,
+        target: Optional[str] = None,
+        actor: str = "",
+    ) -> Optional[str]:
+        """Audit and return denial message when the kill switch is engaged."""
+        from openjarvis.security.types import AuditEventType
+
+        if self._effective_kill_switch().is_engaged() is not True:
+            return None
+        snapshot = self.get_action(action_id)
+        self._emit_audit(
+            AuditEventType.TOOL_CALL_DENIED,
+            action=snapshot,
+            action_id=action_id,
+            action_type=action_type
+            or (snapshot.action_type if snapshot else default_action_type),
+            payload=payload,
+            target=target or "",
+            outcome=outcome,
+            reason="KILL_SWITCH",
+            error_code="KillSwitchEngaged",
+            actor=actor,
+        )
+        return message
 
     @staticmethod
     def _audit_type_for_error(exc: ApprovalError) -> Any:
@@ -625,7 +667,18 @@ class ApprovalStore:
         actor: str = "",
     ) -> PendingAction:
         """Approve a non-expired pending action after verifying its action hash."""
+        from openjarvis.security.kill_switch import KillSwitchEngagedError
         from openjarvis.security.types import AuditEventType
+
+        denied_msg = self._reject_if_kill_switch_engaged(
+            action_id=action_id,
+            default_action_type="approval_approve",
+            outcome="rejected",
+            message="Kill switch engaged: cannot approve action until released.",
+            actor=actor,
+        )
+        if denied_msg is not None:
+            raise KillSwitchEngagedError(denied_msg)
 
         now_dt = datetime.now(timezone.utc)
         now = now_dt.isoformat()
@@ -717,6 +770,8 @@ class ApprovalStore:
             return updated
         except ApprovalError:
             raise
+        except KillSwitchEngagedError:
+            raise
         except KeyError:
             raise
         except BaseException:
@@ -791,6 +846,18 @@ class ApprovalStore:
     ) -> Tuple[bool, str]:
         """Verify an approval is approved, unexpired, unused, and hash-matched."""
         from openjarvis.security.types import AuditEventType
+
+        denied_msg = self._reject_if_kill_switch_engaged(
+            action_id=action_id,
+            default_action_type="approval_verify",
+            outcome="denied",
+            message="Kill switch engaged: cannot verify approval until released.",
+            action_type=action_type,
+            payload=payload,
+            target=target,
+        )
+        if denied_msg is not None:
+            return False, denied_msg
 
         now_dt = datetime.now(timezone.utc)
         action = self._fetch_action_locked(action_id)
@@ -888,6 +955,19 @@ class ApprovalStore:
     ) -> Tuple[bool, str]:
         """Atomically verify and single-use consume an approved action."""
         from openjarvis.security.types import AuditEventType, AuditWriteError
+
+        denied_msg = self._reject_if_kill_switch_engaged(
+            action_id=action_id,
+            default_action_type="approval_consume",
+            outcome="denied",
+            message="Kill switch engaged: cannot consume approval until released.",
+            action_type=action_type,
+            payload=payload,
+            target=target,
+            actor=actor,
+        )
+        if denied_msg is not None:
+            return False, denied_msg
 
         now_dt = datetime.now(timezone.utc)
         now = now_dt.isoformat()

@@ -181,6 +181,11 @@ class ShellExecTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked(
+            content="Command blocked: kill switch engaged."
+        )
+        if blocked is not None:
+            return blocked
         command = params.get("command", "")
         if not command:
             return ToolResult(

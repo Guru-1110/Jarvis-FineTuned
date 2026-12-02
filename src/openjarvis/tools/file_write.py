@@ -76,6 +76,9 @@ class FileWriteTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         file_path = params.get("path", "")
         if not file_path:
             return ToolResult(

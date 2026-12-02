@@ -208,6 +208,13 @@ class ChannelBridge:
         if action_lower == "pause":
             self._agent_manager.pause_agent(agent_id)
             return f"Agent '{agent_id}' paused."
+        from openjarvis.security.kill_switch import get_kill_switch
+
+        if get_kill_switch().is_engaged():
+            return (
+                f"Blocked: global kill switch is engaged; cannot {action_lower} "
+                f"agent '{agent_id}'."
+            )
         if action_lower == "resume":
             self._agent_manager.resume_agent(agent_id)
             return f"Agent '{agent_id}' resumed."
@@ -239,6 +246,10 @@ class ChannelBridge:
         channel_type: str,
         max_length: int,
     ) -> str:
+        from openjarvis.security.kill_switch import get_kill_switch
+
+        if get_kill_switch().is_engaged():
+            return "Paused: global kill switch is engaged."
         self._session_store.append_message(sender_id, channel_type, "user", content)
 
         # Build context from conversation history

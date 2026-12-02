@@ -245,6 +245,15 @@ class DeepResearchAgent(ToolUsingAgent):
         }
 
         for _turn in range(self._max_turns):
+            paused = self._check_kill_switch_pause(
+                turns=turns,
+                tool_results=all_tool_results,
+                messages=messages,
+                context=context,
+                metadata=total_usage,
+            )
+            if paused is not None:
+                return paused
             turns += 1
 
             if self._loop_guard:
@@ -311,6 +320,15 @@ class DeepResearchAgent(ToolUsingAgent):
 
             # Execute each tool call and append results
             for tc_raw in tool_calls_raw:
+                paused = self._check_kill_switch_pause(
+                    turns=turns,
+                    tool_results=all_tool_results,
+                    messages=messages,
+                    context=context,
+                    metadata=total_usage,
+                )
+                if paused is not None:
+                    return paused
                 tc = ToolCall(
                     id=tc_raw["id"],
                     name=_tc_name(tc_raw),

@@ -102,6 +102,26 @@ class ChannelAgent:
 
     def _process_message(self, msg: ChannelMessage) -> None:
         """Classify, run the agent, and reply to the channel."""
+        from openjarvis.security.kill_switch import get_kill_switch
+
+        raw_ks = getattr(self._agent, "_kill_switch", None)
+        if raw_ks is not None and callable(getattr(raw_ks, "is_engaged", None)):
+            engaged_val = raw_ks.is_engaged()
+            engaged = (
+                engaged_val
+                if isinstance(engaged_val, bool)
+                else get_kill_switch().is_engaged()
+            )
+        else:
+            engaged = get_kill_switch().is_engaged()
+        if engaged:
+            session_id = msg.session_id or uuid.uuid4().hex[:16]
+            self._channel.send(
+                msg.conversation_id or msg.sender,
+                "Paused: global kill switch is engaged.",
+                conversation_id=msg.message_id or msg.conversation_id or session_id,
+            )
+            return
         query_type = classify_query(msg.content)
         session_id = msg.session_id or uuid.uuid4().hex[:16]
 

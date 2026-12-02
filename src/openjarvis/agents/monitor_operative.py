@@ -253,6 +253,15 @@ class MonitorOperativeAgent(ToolUsingAgent):
         }
 
         for _turn in range(self._max_turns):
+            paused = self._check_kill_switch_pause(
+                turns=turns,
+                tool_results=all_tool_results,
+                messages=messages,
+                context=context,
+                metadata=total_usage,
+            )
+            if paused is not None:
+                return paused
             turns += 1
 
             gen_kwargs: dict[str, Any] = {}
@@ -317,6 +326,15 @@ class MonitorOperativeAgent(ToolUsingAgent):
             # Execute each native tool call
             tool_calls_to_exec = tool_calls
             for tc in tool_calls_to_exec:
+                paused = self._check_kill_switch_pause(
+                    turns=turns,
+                    tool_results=all_tool_results,
+                    messages=messages,
+                    context=context,
+                    metadata=total_usage,
+                )
+                if paused is not None:
+                    return paused
                 # Loop guard check
                 if self._loop_guard:
                     verdict = self._loop_guard.check_call(

@@ -253,6 +253,7 @@ class RLMAgent(ToolUsingAgent):
             agent_id=self._runtime_agent_id,
             interactive=self._runtime_interactive,
             confirm_callback=self._runtime_confirm_callback,
+            kill_switch=self._effective_kill_switch(),
         )
 
         # Resolve context and inject into REPL
@@ -286,6 +287,15 @@ class RLMAgent(ToolUsingAgent):
 
         try:
             for _turn in range(self._max_turns):
+                paused = self._check_kill_switch_pause(
+                    turns=turns,
+                    tool_results=all_tool_results,
+                    messages=messages,
+                    context=context,
+                    metadata=total_usage,
+                )
+                if paused is not None:
+                    return paused
                 turns += 1
 
                 result = self._generate(messages)
@@ -370,6 +380,8 @@ class RLMAgent(ToolUsingAgent):
         If the sub-LM returns tool_calls, execute one round of tool
         resolution before returning the final text.
         """
+        if self._is_kill_switch_engaged():
+            return "Paused: kill switch engaged."
         messages = [Message(role=Role.USER, content=prompt)]
         result = self._engine.generate(
             messages,

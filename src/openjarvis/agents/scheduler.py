@@ -61,17 +61,30 @@ class AgentScheduler:
         executor: AgentExecutor | Any,
         tick_interval: float = 1.0,
         event_bus: Any = None,
+        kill_switch: Any = None,
     ) -> None:
         self._manager = manager
         self._executor = executor
         self._tick_interval = tick_interval
         self._bus = event_bus
+        self._kill_switch = kill_switch
         # agent_id -> {schedule_type, schedule_value, next_fire}
         self._agents: dict[str, dict] = {}
         self._tick_counts: dict[str, int] = {}
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
+
+    def _effective_kill_switch(self) -> Any:
+        if self._kill_switch is not None:
+            return self._kill_switch
+        from openjarvis.security.kill_switch import get_kill_switch
+
+        return get_kill_switch()
+
+    def tick(self) -> None:
+        """Run one due-agent scheduler pass (no-op when kill switch is engaged)."""
+        self._check_due_agents()
 
     @property
     def registered_agents(self) -> set[str]:
@@ -171,17 +184,21 @@ class AgentScheduler:
         reconcile_interval = 30
         while not self._stop_event.is_set():
             try:
-                self._check_due_agents()
-                now = time.time()
-                if now - last_reconcile >= reconcile_interval:
-                    self._reconcile()
-                    last_reconcile = now
+                if not self._effective_kill_switch().is_engaged():
+                    self._check_due_agents()
+                    now = time.time()
+                    if now - last_reconcile >= reconcile_interval:
+                        self._reconcile()
+                        last_reconcile = now
             except Exception:
                 logger.exception("Scheduler tick error")
             self._stop_event.wait(self._tick_interval)
 
     def _check_due_agents(self) -> None:
         """Check all registered agents and fire those that are due."""
+        ks = self._effective_kill_switch()
+        if ks.is_engaged():
+            return
         now = time.time()
 
         with self._lock:
@@ -192,7 +209,7 @@ class AgentScheduler:
             ]
 
         for agent_id, info in due:
-            if self._stop_event.is_set():
+            if self._stop_event.is_set() or ks.is_engaged():
                 break
             agent = self._manager.get_agent(agent_id)
             if agent is None or agent["status"] in (
@@ -227,6 +244,8 @@ class AgentScheduler:
 
     def _reconcile(self) -> None:
         """Check running agents for stalls and handle retries."""
+        if self._effective_kill_switch().is_engaged():
+            return
         agents = self._manager.list_agents()
         now = time.time()
 

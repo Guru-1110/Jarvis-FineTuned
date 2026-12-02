@@ -127,6 +127,9 @@ class ReplTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         code = params.get("code", "")
         session_id: Optional[str] = params.get("session_id")
         reset = bool(params.get("reset", False))

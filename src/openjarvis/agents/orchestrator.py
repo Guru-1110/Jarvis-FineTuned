@@ -102,6 +102,7 @@ class OrchestratorAgent(ToolUsingAgent):
         agent_id: Optional[str] = None,
         rate_limiter: Optional[Any] = None,
         before_tool_call: Optional[Callable[[str, dict[str, Any]], bool]] = None,
+        kill_switch: Optional[Any] = None,
     ) -> None:
         super().__init__(
             engine,
@@ -117,6 +118,7 @@ class OrchestratorAgent(ToolUsingAgent):
             capability_policy=capability_policy,
             agent_id=agent_id,
             rate_limiter=rate_limiter,
+            kill_switch=kill_switch,
         )
         self._mode = mode
         self._system_prompt = system_prompt
@@ -210,6 +212,14 @@ class OrchestratorAgent(ToolUsingAgent):
         turns = 0
 
         for _turn in range(self._max_turns):
+            paused = self._check_kill_switch_pause(
+                turns=turns,
+                tool_results=all_tool_results,
+                messages=messages,
+                context=context,
+            )
+            if paused is not None:
+                return paused
             turns += 1
 
             if self._loop_guard:
@@ -436,6 +446,14 @@ class OrchestratorAgent(ToolUsingAgent):
         total_completion_tokens = 0
 
         for _turn in range(self._max_turns):
+            paused = self._check_kill_switch_pause(
+                turns=turns,
+                tool_results=all_tool_results,
+                messages=messages,
+                context=context,
+            )
+            if paused is not None:
+                return paused
             turns += 1
 
             if self._loop_guard:
@@ -545,6 +563,21 @@ class OrchestratorAgent(ToolUsingAgent):
             else:
                 # Sequential execution
                 for tc in tool_calls:
+                    paused = self._check_kill_switch_pause(
+                        turns=turns,
+                        tool_results=all_tool_results,
+                        messages=messages,
+                        context=context,
+                        metadata={
+                            "prompt_tokens": total_prompt_tokens,
+                            "completion_tokens": total_completion_tokens,
+                            "total_tokens": (
+                                total_prompt_tokens + total_completion_tokens
+                            ),
+                        },
+                    )
+                    if paused is not None:
+                        return paused
                     # Governance hook check before execution
                     denial = self._check_tool_allowed(tc)
                     if denial is not None:

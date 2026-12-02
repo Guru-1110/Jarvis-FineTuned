@@ -358,6 +358,7 @@ def create_app(
     capability_policy=None,
     rate_limiter=None,
     audit_logger=None,
+    kill_switch=None,
     api_key: str = "",
     webhook_config: dict | None = None,
     cors_origins: list[str] | None = None,
@@ -489,6 +490,30 @@ def create_app(
     app.state.capability_policy = capability_policy
     app.state.rate_limiter = rate_limiter
     app.state.audit_logger = audit_logger
+    try:
+        from openjarvis.security.kill_switch import get_kill_switch
+
+        _ks = kill_switch if kill_switch is not None else get_kill_switch()
+        _bind_kw: dict[str, object] = {}
+        if audit_logger is not None:
+            _bind_kw["audit_logger"] = audit_logger
+        if bus is not None:
+            _bind_kw["bus"] = bus
+        if _bind_kw:
+            _ks.bind(**_bind_kw)
+        if _ks.is_engaged():
+            logger.warning(
+                "Server starting with global kill switch ENGAGED (%s)",
+                _ks.status().get("reason") or "persisted state",
+            )
+        if (
+            agent_scheduler is not None
+            and getattr(agent_scheduler, "_kill_switch", None) is None
+        ):
+            agent_scheduler._kill_switch = _ks
+        app.state.kill_switch = _ks
+    except Exception:
+        app.state.kill_switch = kill_switch
     app.state.mcp_tools = list(mcp_tools or [])
     app.state._mcp_discovery_lock = threading.Lock()
     app.state._mcp_clients_lock = threading.Lock()

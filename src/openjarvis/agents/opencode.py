@@ -314,6 +314,9 @@ class OpenCodeAgent(BaseAgent):
         base = ""
         assert self._proc.stdout is not None
         while time.monotonic() < deadline:
+            if self._is_kill_switch_engaged():
+                self.close()
+                raise RuntimeError("opencode paused: kill switch engaged")
             line = self._proc.stdout.readline()
             if not line:
                 if self._proc.poll() is not None:
@@ -378,6 +381,9 @@ class OpenCodeAgent(BaseAgent):
         **kwargs: Any,
     ) -> AgentResult:
         """Run a coding task through opencode and return the assistant result."""
+        paused = self._check_kill_switch_pause(turns=0, context=context)
+        if paused is not None:
+            return paused
         denied = self._execution_denied_result()
         if denied is not None:
             return denied
@@ -416,6 +422,8 @@ class OpenCodeAgent(BaseAgent):
         active_version = self._resolved_api_version or "v1"
         session_id = ""
 
+        ks = self._effective_kill_switch()
+        ks.register_cancel_hook(self.close)
         try:
             with self._client() as c:
                 version = self._resolved_api_version
@@ -564,6 +572,10 @@ class OpenCodeAgent(BaseAgent):
                     except Exception as get_exc:
                         logger.debug("opencode message fetch failed: %s", get_exc)
         except Exception as exc:
+            if self._is_kill_switch_engaged():
+                paused_mid = self._check_kill_switch_pause(turns=1, context=context)
+                if paused_mid is not None:
+                    return paused_mid
             logger.error("opencode run failed: %s", exc, exc_info=True)
             self._emit_turn_end(turns=1, error=True)
             return AgentResult(
@@ -571,6 +583,12 @@ class OpenCodeAgent(BaseAgent):
                 turns=1,
                 metadata={"error": True},
             )
+        finally:
+            ks.unregister_cancel_hook(self.close)
+
+        paused_after = self._check_kill_switch_pause(turns=1, context=context)
+        if paused_after is not None:
+            return paused_after
 
         info = data.get("info", {}) if isinstance(data, dict) else {}
         model_obj = data.get("model", {}) if isinstance(data.get("model"), dict) else {}
