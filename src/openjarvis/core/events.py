@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional  # noqa: I001
@@ -51,6 +52,7 @@ class EventType(str, Enum):
     CAPABILITY_DENIED = "capability_denied"
     TAINT_VIOLATION = "taint_violation"
     RATE_LIMITED = "rate_limited"
+    AUDIT_EVENT = "audit_event"
     # Phase 15 — Workflow, Skills, Sessions
     WORKFLOW_START = "workflow_start"
     WORKFLOW_NODE_START = "workflow_node_start"
@@ -95,6 +97,37 @@ class Event:
 
 # Type alias for subscriber callbacks
 Subscriber = Callable[[Event], None]
+
+
+_UNREDACTED_AUDIT_IDS = frozenset(
+    {
+        "event_id",
+        "timestamp",
+        "event_type",
+        "audit_event_type",
+        "schema_version",
+        "action_hash",
+        "prev_hash",
+        "row_hash",
+        "approval_id",
+        "risk_tier",
+    }
+)
+
+
+def _sanitize_audit_payload(payload: Mapping[str, Any]) -> Dict[str, Any]:
+    """Ensure audit events published to EventBus never carry raw params or secrets."""
+    from openjarvis.security.types import redact
+
+    cleaned: Dict[str, Any] = {}
+    for key, val in payload.items():
+        if key in ("params", "arguments", "raw_params", "payload"):
+            cleaned["params_summary"] = redact(val)
+        elif key.startswith("_") or key in _UNREDACTED_AUDIT_IDS:
+            cleaned[key] = val
+        else:
+            cleaned[key] = redact(val)
+    return cleaned
 
 
 # ---------------------------------------------------------------------------
@@ -143,7 +176,10 @@ class EventBus:
 
         Returns the published ``Event`` instance.
         """
-        event = Event(event_type=event_type, timestamp=time.time(), data=data or {})
+        payload = dict(data) if data else {}
+        if event_type == EventType.AUDIT_EVENT:
+            payload = _sanitize_audit_payload(payload)
+        event = Event(event_type=event_type, timestamp=time.time(), data=payload)
 
         with self._lock:
             if self._record_history:
@@ -164,6 +200,10 @@ class EventBus:
 
         return event
 
+    def publish_audit_event(self, payload: Mapping[str, Any]) -> Event:
+        """Publish a redacted audit summary onto the event bus (never raw params)."""
+        return self.publish(EventType.AUDIT_EVENT, _sanitize_audit_payload(payload))
+
     # -- history ------------------------------------------------------------
 
     @property
@@ -182,8 +222,8 @@ class EventBus:
 # Module-level singleton
 # ---------------------------------------------------------------------------
 
-_bus: Optional[EventBus] = None
-_bus_lock = threading.Lock()
+_bus: Optional[EventBus] = globals().get("_bus")
+_bus_lock = globals().get("_bus_lock") or threading.Lock()
 
 
 def get_event_bus(*, record_history: bool = False) -> EventBus:

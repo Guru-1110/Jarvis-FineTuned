@@ -235,10 +235,18 @@ class PermissionRule:
 class ApprovalStore:
     """SQLite store for proactive agent action approvals and permission memory."""
 
-    def __init__(self, db_path: str = "") -> None:
+    def __init__(
+        self,
+        db_path: str = "",
+        *,
+        audit_logger: Optional[Any] = None,
+        bus: Optional[Any] = None,
+    ) -> None:
         if not db_path:
             db_path = str(get_config_dir() / "approvals.db")
         self._db_path = db_path
+        self._audit_logger = audit_logger
+        self._bus = bus
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._db_lock = threading.RLock()
         self._conn = sqlite3.connect(db_path, check_same_thread=False, timeout=30.0)
@@ -312,6 +320,78 @@ class ApprovalStore:
             if col not in columns:
                 self._conn.execute(ddl)
 
+    # -- Audit integration ---------------------------------------------------
+
+    @staticmethod
+    def _audit_type_for_error(exc: ApprovalError) -> Any:
+        from openjarvis.security.types import AuditEventType
+
+        if isinstance(exc, ApprovalExpiredError):
+            return AuditEventType.APPROVAL_EXPIRED
+        if isinstance(exc, ApprovalHashMismatchError):
+            return AuditEventType.APPROVAL_HASH_MISMATCH
+        return AuditEventType.APPROVAL_REPLAY_REJECTED
+
+    def _emit_audit(
+        self,
+        event_type: Any,
+        *,
+        action: Optional[PendingAction] = None,
+        action_id: str = "",
+        action_type: str = "",
+        payload: Optional[Dict[str, Any]] = None,
+        target: str = "",
+        tier: str = "",
+        source_run: str = "",
+        action_hash: str = "",
+        outcome: str = "",
+        reason: str = "",
+        error_code: str = "",
+        actor: str = "",
+        fail_closed: bool = False,
+    ) -> bool:
+        if self._audit_logger is None and self._bus is None:
+            return True
+        from openjarvis.security.types import AuditEvent, AuditWriteError, redact
+
+        raw_payload = (
+            payload if payload is not None else (action.payload if action else {})
+        )
+        safe_params = redact(raw_payload or {})
+        if not isinstance(safe_params, dict):
+            safe_params = {"value": safe_params}
+        atype = action_type or (action.action_type if action else "")
+        audit_ev = AuditEvent(
+            event_type=event_type,
+            tool_name=atype,
+            action_type=atype,
+            target=str(redact(target or (action.target if action else ""))),
+            risk_tier=tier or (action.tier if action else ""),
+            source_run=source_run or (action.source_run if action else ""),
+            approval_id=action_id or (action.id if action else ""),
+            action_hash=action_hash or (action.action_hash if action else ""),
+            outcome=outcome,
+            reason=str(redact(reason)),
+            error_code=str(redact(error_code)),
+            params_summary=safe_params,
+            actor=str(redact(actor or "approval_store")),
+        )
+        persisted = False
+        if self._audit_logger is not None:
+            try:
+                self._audit_logger.log_audit(audit_ev)
+                persisted = True
+            except Exception as exc:
+                if fail_closed:
+                    raise AuditWriteError(
+                        f"Audit logging failed for approval action: {redact(exc)}"
+                    ) from exc
+        if self._bus is not None:
+            self._bus.publish_audit_event(
+                {**audit_ev.to_dict(), "_audit_persisted": persisted}
+            )
+        return True
+
     # -- Pending actions -------------------------------------------------------
 
     @_db_locked
@@ -327,6 +407,7 @@ class ApprovalStore:
         target: str = "",
         source_run: str = "",
         ttl_seconds: int = DEFAULT_APPROVAL_TTL_SECONDS,
+        actor: str = "",
     ) -> PendingAction:
         """Persist a hash-bound pending action (15-minute default TTL)."""
         clean_payload = dict(payload or {})
@@ -388,6 +469,14 @@ class ApprovalStore:
         except BaseException:
             self._conn.rollback()
             raise
+        from openjarvis.security.types import AuditEventType
+
+        self._emit_audit(
+            AuditEventType.APPROVAL_REQUESTED,
+            action=action,
+            outcome="requested",
+            actor=actor,
+        )
         return action
 
     def _fetch_action_locked(self, action_id: str) -> Optional[PendingAction]:
@@ -457,8 +546,16 @@ class ApprovalStore:
     def expire_stale(self) -> int:
         """Mark past-TTL pending or unconsumed approved actions as expired."""
         now = datetime.now(timezone.utc).isoformat()
+        expired_actions: List[PendingAction] = []
         self._conn.execute("BEGIN IMMEDIATE")
         try:
+            if self._audit_logger is not None or self._bus is not None:
+                rows = self._conn.execute(
+                    f"SELECT {_PENDING_COLUMNS} FROM pending_actions "
+                    "WHERE status IN (?, ?) AND expires_at <= ?",
+                    (STATUS_PENDING, STATUS_APPROVED, now),
+                ).fetchall()
+                expired_actions = [PendingAction.from_row(r) for r in rows]
             cur = self._conn.execute(
                 "UPDATE pending_actions SET status = ? "
                 "WHERE status IN (?, ?) AND expires_at <= ?",
@@ -468,6 +565,17 @@ class ApprovalStore:
         except BaseException:
             self._conn.rollback()
             raise
+        if expired_actions:
+            from openjarvis.security.types import AuditEventType
+
+            for act in expired_actions:
+                self._emit_audit(
+                    AuditEventType.APPROVAL_EXPIRED,
+                    action=act,
+                    outcome="expired",
+                    reason="Approval TTL expired",
+                    error_code="ApprovalExpired",
+                )
         return cur.rowcount
 
     def _validate_record_hash(
@@ -514,8 +622,11 @@ class ApprovalStore:
         action_id: str,
         *,
         expected_hash: Optional[str] = None,
+        actor: str = "",
     ) -> PendingAction:
         """Approve a non-expired pending action after verifying its action hash."""
+        from openjarvis.security.types import AuditEventType
+
         now_dt = datetime.now(timezone.utc)
         now = now_dt.isoformat()
         self._conn.execute("BEGIN IMMEDIATE")
@@ -532,19 +643,55 @@ class ApprovalStore:
                     (STATUS_EXPIRED, action_id),
                 )
                 self._conn.commit()
-                raise ApprovalExpiredError(f"Approval {action_id} has expired")
+                err = ApprovalExpiredError(f"Approval {action_id} has expired")
+                self._emit_audit(
+                    self._audit_type_for_error(err),
+                    action=action,
+                    outcome="expired",
+                    reason=str(err),
+                    error_code="ApprovalExpiredError",
+                    actor=actor,
+                )
+                raise err
             if action.status == STATUS_EXPIRED:
                 self._conn.rollback()
-                raise ApprovalExpiredError(f"Approval {action_id} has expired")
+                err = ApprovalExpiredError(f"Approval {action_id} has expired")
+                self._emit_audit(
+                    self._audit_type_for_error(err),
+                    action=action,
+                    outcome="expired",
+                    reason=str(err),
+                    error_code="ApprovalExpiredError",
+                    actor=actor,
+                )
+                raise err
             if action.status != STATUS_PENDING:
                 self._conn.rollback()
-                raise ApprovalStateError(
+                err = ApprovalStateError(
                     f"Approval {action_id} is '{action.status}' and cannot be approved"
                 )
+                self._emit_audit(
+                    self._audit_type_for_error(err),
+                    action=action,
+                    outcome="rejected",
+                    reason=str(err),
+                    error_code="ApprovalStateError",
+                    actor=actor,
+                )
+                raise err
             hash_error = self._validate_record_hash(action, expected_hash=expected_hash)
             if hash_error is not None:
                 self._conn.rollback()
-                raise ApprovalHashMismatchError(hash_error)
+                err = ApprovalHashMismatchError(hash_error)
+                self._emit_audit(
+                    self._audit_type_for_error(err),
+                    action=action,
+                    outcome="hash_mismatch",
+                    reason=str(err),
+                    error_code="ApprovalHashMismatchError",
+                    actor=actor,
+                )
+                raise err
 
             cur = self._conn.execute(
                 "UPDATE pending_actions SET status = ?, decision_at = ? "
@@ -557,8 +704,16 @@ class ApprovalStore:
                     f"Approval {action_id} state changed concurrently"
                 )
             updated = self._fetch_action_locked(action_id)
-            self._conn.commit()
             assert updated is not None
+            # Fail closed: roll back approval if recording APPROVAL_GRANTED fails.
+            self._emit_audit(
+                AuditEventType.APPROVAL_GRANTED,
+                action=updated,
+                outcome="granted",
+                actor=actor,
+                fail_closed=True,
+            )
+            self._conn.commit()
             return updated
         except ApprovalError:
             raise
@@ -569,8 +724,10 @@ class ApprovalStore:
             raise
 
     @_db_locked
-    def deny_action(self, action_id: str) -> PendingAction:
+    def deny_action(self, action_id: str, *, actor: str = "") -> PendingAction:
         """Deny a pending or approved (unconsumed) action."""
+        from openjarvis.security.types import AuditEventType
+
         now = datetime.now(timezone.utc).isoformat()
         self._conn.execute("BEGIN IMMEDIATE")
         try:
@@ -580,10 +737,28 @@ class ApprovalStore:
                 raise KeyError(f"Action not found: {action_id}")
             if action.status == STATUS_EXECUTED:
                 self._conn.rollback()
-                raise ApprovalStateError(f"Approval {action_id} was already executed")
+                err = ApprovalStateError(f"Approval {action_id} was already executed")
+                self._emit_audit(
+                    self._audit_type_for_error(err),
+                    action=action,
+                    outcome="replay_rejected",
+                    reason=str(err),
+                    error_code="ApprovalStateError",
+                    actor=actor,
+                )
+                raise err
             if action.status == STATUS_EXPIRED:
                 self._conn.rollback()
-                raise ApprovalExpiredError(f"Approval {action_id} has expired")
+                err = ApprovalExpiredError(f"Approval {action_id} has expired")
+                self._emit_audit(
+                    self._audit_type_for_error(err),
+                    action=action,
+                    outcome="expired",
+                    reason=str(err),
+                    error_code="ApprovalExpiredError",
+                    actor=actor,
+                )
+                raise err
             self._conn.execute(
                 "UPDATE pending_actions SET status = ?, decision_at = ? WHERE id = ?",
                 (STATUS_DENIED, now, action_id),
@@ -591,6 +766,12 @@ class ApprovalStore:
             updated = self._fetch_action_locked(action_id)
             self._conn.commit()
             assert updated is not None
+            self._emit_audit(
+                AuditEventType.APPROVAL_DENIED,
+                action=updated,
+                outcome="denied",
+                actor=actor,
+            )
             return updated
         except (ApprovalError, KeyError):
             raise
@@ -609,10 +790,23 @@ class ApprovalStore:
         expected_hash: Optional[str] = None,
     ) -> Tuple[bool, str]:
         """Verify an approval is approved, unexpired, unused, and hash-matched."""
+        from openjarvis.security.types import AuditEventType
+
         now_dt = datetime.now(timezone.utc)
         action = self._fetch_action_locked(action_id)
         if action is None:
-            return False, f"Approval {action_id} not found"
+            msg = f"Approval {action_id} not found"
+            self._emit_audit(
+                AuditEventType.APPROVAL_REPLAY_REJECTED,
+                action_id=action_id,
+                action_type=action_type or "",
+                payload=payload,
+                target=target or "",
+                outcome="not_found",
+                reason=msg,
+                error_code="ApprovalNotFound",
+            )
+            return False, msg
         if action.status in (STATUS_PENDING, STATUS_APPROVED) and _is_expired(
             action.expires_at, now_dt
         ):
@@ -621,13 +815,45 @@ class ApprovalStore:
                 (STATUS_EXPIRED, action_id),
             )
             self._conn.commit()
-            return False, f"Approval {action_id} has expired"
+            msg = f"Approval {action_id} has expired"
+            self._emit_audit(
+                AuditEventType.APPROVAL_EXPIRED,
+                action=action,
+                outcome="expired",
+                reason=msg,
+                error_code="ApprovalExpiredError",
+            )
+            return False, msg
         if action.status == STATUS_EXPIRED:
-            return False, f"Approval {action_id} has expired"
+            msg = f"Approval {action_id} has expired"
+            self._emit_audit(
+                AuditEventType.APPROVAL_EXPIRED,
+                action=action,
+                outcome="expired",
+                reason=msg,
+                error_code="ApprovalExpiredError",
+            )
+            return False, msg
         if action.status == STATUS_EXECUTED or action.consumed_at is not None:
-            return False, f"Approval {action_id} has already been used (single-use)"
+            msg = f"Approval {action_id} has already been used (single-use)"
+            self._emit_audit(
+                AuditEventType.APPROVAL_REPLAY_REJECTED,
+                action=action,
+                outcome="replay_rejected",
+                reason=msg,
+                error_code="ApprovalReplayRejected",
+            )
+            return False, msg
         if action.status != STATUS_APPROVED:
-            return False, f"Approval {action_id} is '{action.status}', not approved"
+            msg = f"Approval {action_id} is '{action.status}', not approved"
+            self._emit_audit(
+                AuditEventType.APPROVAL_DENIED,
+                action=action,
+                outcome="not_approved",
+                reason=msg,
+                error_code="ApprovalStateError",
+            )
+            return False, msg
         hash_error = self._validate_record_hash(
             action,
             action_type=action_type,
@@ -636,6 +862,16 @@ class ApprovalStore:
             expected_hash=expected_hash,
         )
         if hash_error is not None:
+            self._emit_audit(
+                AuditEventType.APPROVAL_HASH_MISMATCH,
+                action=action,
+                action_type=action_type or action.action_type,
+                payload=payload if payload is not None else action.payload,
+                target=target if target is not None else action.target,
+                outcome="hash_mismatch",
+                reason=hash_error,
+                error_code="ApprovalHashMismatchError",
+            )
             return False, hash_error
         return True, action.action_hash
 
@@ -648,8 +884,11 @@ class ApprovalStore:
         payload: Optional[Dict[str, Any]] = None,
         target: Optional[str] = None,
         expected_hash: Optional[str] = None,
+        actor: str = "",
     ) -> Tuple[bool, str]:
         """Atomically verify and single-use consume an approved action."""
+        from openjarvis.security.types import AuditEventType, AuditWriteError
+
         now_dt = datetime.now(timezone.utc)
         now = now_dt.isoformat()
         self._conn.execute("BEGIN IMMEDIATE")
@@ -657,7 +896,19 @@ class ApprovalStore:
             action = self._fetch_action_locked(action_id)
             if action is None:
                 self._conn.rollback()
-                return False, f"Approval {action_id} not found"
+                msg = f"Approval {action_id} not found"
+                self._emit_audit(
+                    AuditEventType.APPROVAL_REPLAY_REJECTED,
+                    action_id=action_id,
+                    action_type=action_type or "",
+                    payload=payload,
+                    target=target or "",
+                    outcome="not_found",
+                    reason=msg,
+                    error_code="ApprovalNotFound",
+                    actor=actor,
+                )
+                return False, msg
             if action.status in (STATUS_PENDING, STATUS_APPROVED) and _is_expired(
                 action.expires_at, now_dt
             ):
@@ -666,19 +917,52 @@ class ApprovalStore:
                     (STATUS_EXPIRED, action_id),
                 )
                 self._conn.commit()
-                return False, f"Approval {action_id} has expired"
+                msg = f"Approval {action_id} has expired"
+                self._emit_audit(
+                    AuditEventType.APPROVAL_EXPIRED,
+                    action=action,
+                    outcome="expired",
+                    reason=msg,
+                    error_code="ApprovalExpiredError",
+                    actor=actor,
+                )
+                return False, msg
             if action.status == STATUS_EXPIRED:
                 self._conn.rollback()
-                return False, f"Approval {action_id} has expired"
+                msg = f"Approval {action_id} has expired"
+                self._emit_audit(
+                    AuditEventType.APPROVAL_EXPIRED,
+                    action=action,
+                    outcome="expired",
+                    reason=msg,
+                    error_code="ApprovalExpiredError",
+                    actor=actor,
+                )
+                return False, msg
             if action.status == STATUS_EXECUTED or action.consumed_at is not None:
                 self._conn.rollback()
-                return False, f"Approval {action_id} has already been used (single-use)"
+                msg = f"Approval {action_id} has already been used (single-use)"
+                self._emit_audit(
+                    AuditEventType.APPROVAL_REPLAY_REJECTED,
+                    action=action,
+                    outcome="replay_rejected",
+                    reason=msg,
+                    error_code="ApprovalReplayRejected",
+                    actor=actor,
+                )
+                return False, msg
             if action.status != STATUS_APPROVED:
                 self._conn.rollback()
-                return (
-                    False,
-                    f"Approval {action_id} is '{action.status}', not approved",
+                msg = f"Approval {action_id} is '{action.status}', not approved"
+                self._emit_audit(
+                    AuditEventType.APPROVAL_DENIED,
+                    action=action,
+                    outcome="not_approved",
+                    reason=msg,
+                    error_code="ApprovalStateError",
+                    actor=actor,
                 )
+                return False, msg
             hash_error = self._validate_record_hash(
                 action,
                 action_type=action_type,
@@ -688,6 +972,17 @@ class ApprovalStore:
             )
             if hash_error is not None:
                 self._conn.rollback()
+                self._emit_audit(
+                    AuditEventType.APPROVAL_HASH_MISMATCH,
+                    action=action,
+                    action_type=action_type or action.action_type,
+                    payload=payload if payload is not None else action.payload,
+                    target=target if target is not None else action.target,
+                    outcome="hash_mismatch",
+                    reason=hash_error,
+                    error_code="ApprovalHashMismatchError",
+                    actor=actor,
+                )
                 return False, hash_error
 
             cur = self._conn.execute(
@@ -698,10 +993,30 @@ class ApprovalStore:
             )
             if cur.rowcount != 1:
                 self._conn.rollback()
-                return (
-                    False,
-                    f"Approval {action_id} could not be consumed (already used)",
+                msg = f"Approval {action_id} could not be consumed (already used)"
+                self._emit_audit(
+                    AuditEventType.APPROVAL_REPLAY_REJECTED,
+                    action=action,
+                    outcome="replay_rejected",
+                    reason=msg,
+                    error_code="ApprovalReplayRejected",
+                    actor=actor,
                 )
+                return False, msg
+
+            # Fail closed: roll back consumption if recording APPROVAL_CONSUMED fails.
+            try:
+                self._emit_audit(
+                    AuditEventType.APPROVAL_CONSUMED,
+                    action=action,
+                    outcome="consumed",
+                    actor=actor,
+                    fail_closed=True,
+                )
+            except AuditWriteError as exc:
+                self._conn.rollback()
+                return False, f"Audit logging failed (fail-closed): {exc}"
+
             self._conn.commit()
             return True, action.action_hash
         except BaseException:

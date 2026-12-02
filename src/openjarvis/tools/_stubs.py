@@ -294,8 +294,12 @@ class _BoundedToolRunner:
                 self._queue.put_nowait(_STOP_WORKER)
 
 
-_TOOL_RUNNER = _BoundedToolRunner(_MAX_TOOL_WORKERS, _MAX_PENDING_TOOL_CALLS)
-atexit.register(_TOOL_RUNNER.shutdown)
+_TOOL_RUNNER = globals().get("_TOOL_RUNNER") or _BoundedToolRunner(
+    _MAX_TOOL_WORKERS, _MAX_PENDING_TOOL_CALLS
+)
+if not globals().get("_TOOL_RUNNER_ATEXIT_REGISTERED"):
+    atexit.register(_TOOL_RUNNER.shutdown)
+    _TOOL_RUNNER_ATEXIT_REGISTERED = True
 
 # ---------------------------------------------------------------------------
 # ToolSpec — metadata describing a tool's interface
@@ -393,6 +397,7 @@ class ToolExecutor:
         approval_callback: Optional[Callable[[ApprovalRequest], bool]] = None,
         source_run: str = "",
         queue_unapproved: bool = False,
+        audit_logger: Optional[Any] = None,
     ) -> None:
         self._tools: Dict[str, BaseTool] = {t.spec.name: t for t in tools}
         self._bus = bus
@@ -407,6 +412,7 @@ class ToolExecutor:
         self._approval_callback = approval_callback
         self._source_run = source_run or agent_id
         self._queue_unapproved = queue_unapproved
+        self._audit_logger = audit_logger
         # Running taint accumulated across this executor's tool calls. Data
         # detected as PII/secret in one tool's output taints every later call,
         # so a sink-policy violation (e.g. secret -> http_request) is caught
@@ -460,26 +466,155 @@ class ToolExecutor:
             source_run=self._source_run,
         )
 
+    @staticmethod
+    def _is_state_changing_tool(tool: BaseTool) -> bool:
+        """Return True if *tool* changes state or requires approval (fail-closed audit).
+
+        Fail-closed rule (F11 / PRD §8): if writing an audit record fails for a
+        state-changing or approval-gated tool, execution MUST be aborted. Read-only
+        tools may degrade to logging a sanitized warning and still run.
+        """
+        spec = tool.spec
+        if spec.requires_confirmation:
+            return True
+        if spec.metadata.get("state_changing") is True:
+            return True
+        caps = {str(c) for c in spec.required_capabilities}
+        try:
+            from openjarvis.security.capabilities import canonical_tool_capabilities
+
+            for cap in canonical_tool_capabilities(tool):
+                caps.add(cap.value if hasattr(cap, "value") else str(cap))
+        except Exception:
+            pass
+        mutating_caps = {
+            "file:write",
+            "code:execute",
+            "channel:send",
+            "memory:write",
+            "schedule:create",
+            "system:admin",
+        }
+        if caps & mutating_caps:
+            return True
+        return spec.name in {
+            "http_request",
+            "execute_pending_actions",
+            "queue_action",
+            "record_decision",
+        }
+
+    def _emit_audit(
+        self,
+        event_type: Any,
+        *,
+        tool_name: str,
+        action_type: str = "",
+        target: str = "",
+        risk_tier: str = "",
+        approval_id: str = "",
+        action_hash: str = "",
+        outcome: str = "",
+        reason: str = "",
+        error_code: str = "",
+        params: Any = None,
+        fail_closed: bool = False,
+    ) -> bool:
+        """Persist a redacted AuditEvent (if audit_logger set) and bus summary."""
+        from openjarvis.security.types import AuditEvent, redact
+
+        safe_params = redact(params if params is not None else {})
+        if not isinstance(safe_params, dict):
+            safe_params = {"value": safe_params}
+        audit_ev = AuditEvent(
+            event_type=event_type,
+            tool_name=tool_name,
+            action_type=action_type or tool_name,
+            target=str(redact(target)),
+            risk_tier=risk_tier,
+            source_run=self._source_run or self._agent_id,
+            approval_id=approval_id,
+            action_hash=action_hash,
+            outcome=outcome,
+            reason=str(redact(reason)),
+            error_code=str(redact(error_code)),
+            params_summary=safe_params,
+            actor=self._agent_id or "tool_executor",
+        )
+        persisted = False
+        if self._audit_logger is not None:
+            try:
+                self._audit_logger.log_audit(audit_ev)
+                persisted = True
+            except Exception as exc:
+                safe_exc = redact(exc)
+                if fail_closed:
+                    logger.error(
+                        "Audit write failed for privileged tool %s (fail-closed): %s",
+                        tool_name,
+                        safe_exc,
+                    )
+                    return False
+                logger.warning(
+                    "Audit write failed for read-only tool %s (%s); continuing.",
+                    tool_name,
+                    type(exc).__name__,
+                )
+        if self._bus is not None:
+            payload = {**audit_ev.to_dict(), "_audit_persisted": persisted}
+            self._bus.publish_audit_event(payload)
+        return True
+
     def execute(self, tool_call: ToolCall) -> ToolResult:
         """Parse arguments, dispatch to tool, measure latency, emit events."""
+        from openjarvis.security.types import AuditEventType, redact
+
         tool = self._tools.get(tool_call.name)
         if tool is None:
+            self._emit_audit(
+                AuditEventType.TOOL_CALL_DENIED,
+                tool_name=tool_call.name,
+                outcome="denied",
+                reason=f"Unknown tool: {tool_call.name}",
+                error_code="UnknownTool",
+            )
             return ToolResult(
                 tool_name=tool_call.name,
                 content=f"Unknown tool: {tool_call.name}",
                 success=False,
             )
 
+        is_privileged = self._is_state_changing_tool(tool)
+        tier = infer_risk_tier(tool_call.name, spec=tool.spec)
+
         # Parse arguments
         try:
             params = json.loads(tool_call.arguments) if tool_call.arguments else {}
         except json.JSONDecodeError as exc:
+            self._emit_audit(
+                AuditEventType.TOOL_CALL_DENIED,
+                tool_name=tool_call.name,
+                risk_tier=tier,
+                outcome="denied",
+                reason=f"Invalid arguments JSON: {exc}",
+                error_code="JSONDecodeError",
+                params={"raw_arguments": tool_call.arguments},
+            )
             return ToolResult(
                 tool_name=tool_call.name,
-                content=f"Invalid arguments JSON: {exc}",
+                content=f"Invalid arguments JSON: {redact(exc)}",
                 success=False,
             )
         if not isinstance(params, dict):
+            self._emit_audit(
+                AuditEventType.TOOL_CALL_DENIED,
+                tool_name=tool_call.name,
+                risk_tier=tier,
+                outcome="denied",
+                reason=f"Invalid arguments type: {type(params).__name__}",
+                error_code="InvalidArgumentType",
+                params={"raw_value": params},
+            )
             return ToolResult(
                 tool_name=tool_call.name,
                 content=(
@@ -496,6 +631,16 @@ class ToolExecutor:
                 f"{self._agent_id}:{tool_call.name}"
             )
             if not allowed:
+                self._emit_audit(
+                    AuditEventType.TOOL_CALL_DENIED,
+                    tool_name=tool_call.name,
+                    target=extract_action_target(params),
+                    risk_tier=tier,
+                    outcome="denied",
+                    reason=f"Rate limit exceeded (retry after {wait_seconds:.1f}s)",
+                    error_code="RateLimited",
+                    params=params,
+                )
                 if self._bus:
                     self._bus.publish(
                         EventType.RATE_LIMITED,
@@ -503,6 +648,7 @@ class ToolExecutor:
                             "agent_id": self._agent_id,
                             "tool": tool_call.name,
                             "wait_seconds": wait_seconds,
+                            "_audit_logged": True,
                         },
                     )
                 return ToolResult(
@@ -521,6 +667,14 @@ class ToolExecutor:
                 # Re-parse arguments after potential redaction
                 params = json.loads(tool_call.arguments) if tool_call.arguments else {}
                 if not isinstance(params, dict):
+                    self._emit_audit(
+                        AuditEventType.TOOL_CALL_DENIED,
+                        tool_name=tool_call.name,
+                        risk_tier=tier,
+                        outcome="denied",
+                        reason=f"Invalid arguments type: {type(params).__name__}",
+                        error_code="InvalidArgumentType",
+                    )
                     return ToolResult(
                         tool_name=tool_call.name,
                         content=(
@@ -530,9 +684,19 @@ class ToolExecutor:
                         success=False,
                     )
             except Exception as exc:
+                self._emit_audit(
+                    AuditEventType.TOOL_CALL_DENIED,
+                    tool_name=tool_call.name,
+                    target=extract_action_target(params),
+                    risk_tier=tier,
+                    outcome="denied",
+                    reason=f"Security block: {exc}",
+                    error_code=type(exc).__name__,
+                    params=params,
+                )
                 return ToolResult(
                     tool_name=tool_call.name,
-                    content=f"Security block: {exc}",
+                    content=f"Security block: {redact(exc)}",
                     success=False,
                 )
 
@@ -555,6 +719,16 @@ class ToolExecutor:
                     cap,
                     tool_call.name,
                 ):
+                    self._emit_audit(
+                        AuditEventType.TOOL_CALL_DENIED,
+                        tool_name=tool_call.name,
+                        target=extract_action_target(params),
+                        risk_tier=tier,
+                        outcome="denied",
+                        reason=f"Capability '{cap}' denied",
+                        error_code="CapabilityDenied",
+                        params=params,
+                    )
                     if self._bus:
                         self._bus.publish(
                             EventType.CAPABILITY_DENIED,
@@ -590,12 +764,22 @@ class ToolExecutor:
             if effective:
                 violation = check_taint(tool_call.name, effective)
                 if violation:
+                    self._emit_audit(
+                        AuditEventType.TOOL_CALL_DENIED,
+                        tool_name=tool_call.name,
+                        target=extract_action_target(params),
+                        risk_tier=tier,
+                        outcome="denied",
+                        reason=f"Taint violation: {violation}",
+                        error_code="TaintViolation",
+                        params=params,
+                    )
                     if self._bus:
                         self._bus.publish(
                             EventType.TAINT_VIOLATION,
                             {
                                 "tool": tool_call.name,
-                                "violation": violation,
+                                "violation": str(redact(violation)),
                             },
                         )
                     return ToolResult(
@@ -608,21 +792,35 @@ class ToolExecutor:
         # Remove internal taint / approval keys before hashing or tool dispatch
         approval_id: Optional[str] = None
         has_approval_token = False
+        raw_approval_id_val: Any = None
         if isinstance(params, dict):
             params.pop("_taint", None)
             if "_approval_id" in params:
                 has_approval_token = True
-                raw_approval_id = params.pop("_approval_id")
-                if isinstance(raw_approval_id, str) and raw_approval_id.strip():
-                    approval_id = raw_approval_id.strip()
+                raw_approval_id_val = params.pop("_approval_id")
+                if isinstance(raw_approval_id_val, str) and raw_approval_id_val.strip():
+                    approval_id = raw_approval_id_val.strip()
 
         # Confirmation / bound-approval check for sensitive tools
+        approval_req: Optional[ApprovalRequest] = None
         if tool.spec.requires_confirmation:
             approval_req = self.build_approval_request(
                 tool_call.name, params, tool=tool
             )
             if has_approval_token:
                 if self._approval_store is None:
+                    self._emit_audit(
+                        AuditEventType.TOOL_CALL_DENIED,
+                        tool_name=tool_call.name,
+                        target=approval_req.target,
+                        risk_tier=approval_req.risk_tier,
+                        approval_id=approval_id or "",
+                        action_hash=approval_req.action_hash,
+                        outcome="denied",
+                        reason="No approval store configured",
+                        error_code="ApprovalStoreMissing",
+                        params=params,
+                    )
                     return ToolResult(
                         tool_name=tool_call.name,
                         content=(
@@ -633,6 +831,17 @@ class ToolExecutor:
                         metadata={"approval_request": approval_req.to_dict()},
                     )
                 if approval_id is None:
+                    self._emit_audit(
+                        AuditEventType.TOOL_CALL_DENIED,
+                        tool_name=tool_call.name,
+                        target=approval_req.target,
+                        risk_tier=approval_req.risk_tier,
+                        action_hash=approval_req.action_hash,
+                        outcome="denied",
+                        reason="Invalid approval token",
+                        error_code="InvalidApprovalToken",
+                        params=params,
+                    )
                     return ToolResult(
                         tool_name=tool_call.name,
                         content=(
@@ -649,6 +858,18 @@ class ToolExecutor:
                     target=approval_req.target,
                 )
                 if not ok:
+                    self._emit_audit(
+                        AuditEventType.TOOL_CALL_DENIED,
+                        tool_name=tool_call.name,
+                        target=approval_req.target,
+                        risk_tier=approval_req.risk_tier,
+                        approval_id=approval_id,
+                        action_hash=approval_req.action_hash,
+                        outcome="denied",
+                        reason=detail,
+                        error_code="ApprovalRejected",
+                        params=params,
+                    )
                     return ToolResult(
                         tool_name=tool_call.name,
                         content=(
@@ -657,6 +878,28 @@ class ToolExecutor:
                         success=False,
                         metadata={"approval_request": approval_req.to_dict()},
                     )
+                if getattr(self._approval_store, "_audit_logger", None) is None:
+                    consumed_ok = self._emit_audit(
+                        AuditEventType.APPROVAL_CONSUMED,
+                        tool_name=tool_call.name,
+                        target=approval_req.target,
+                        risk_tier=approval_req.risk_tier,
+                        approval_id=approval_id,
+                        action_hash=approval_req.action_hash,
+                        outcome="consumed",
+                        params=params,
+                        fail_closed=True,
+                    )
+                    if not consumed_ok:
+                        return ToolResult(
+                            tool_name=tool_call.name,
+                            content=(
+                                "Audit logging failed for privileged tool; "
+                                "execution aborted (fail-closed)."
+                            ),
+                            success=False,
+                            metadata={"approval_request": approval_req.to_dict()},
+                        )
             else:
                 has_callback = (
                     self._approval_callback is not None
@@ -666,6 +909,7 @@ class ToolExecutor:
                     result_meta: Dict[str, Any] = {
                         "approval_request": approval_req.to_dict()
                     }
+                    queued_id = ""
                     if self._approval_store is not None and self._queue_unapproved:
                         perm_target = approval_req.target or "default"
                         queued = self._approval_store.queue_action(
@@ -680,8 +924,21 @@ class ToolExecutor:
                             target=approval_req.target,
                             source_run=approval_req.source_run,
                         )
+                        queued_id = queued.id
                         result_meta["approval_id"] = queued.id
                         result_meta["action_hash"] = queued.action_hash
+                    self._emit_audit(
+                        AuditEventType.TOOL_CALL_DENIED,
+                        tool_name=tool_call.name,
+                        target=approval_req.target,
+                        risk_tier=approval_req.risk_tier,
+                        approval_id=queued_id,
+                        action_hash=approval_req.action_hash,
+                        outcome="denied",
+                        reason="Requires confirmation; no interactive callback",
+                        error_code="ConfirmationRequired",
+                        params=params,
+                    )
                     return ToolResult(
                         tool_name=tool_call.name,
                         content=(
@@ -692,6 +949,15 @@ class ToolExecutor:
                         success=False,
                         metadata=result_meta,
                     )
+                self._emit_audit(
+                    AuditEventType.APPROVAL_REQUESTED,
+                    tool_name=tool_call.name,
+                    target=approval_req.target,
+                    risk_tier=approval_req.risk_tier,
+                    action_hash=approval_req.action_hash,
+                    outcome="requested",
+                    params=params,
+                )
                 if self._approval_callback is not None:
                     approved = bool(self._approval_callback(approval_req))
                 else:
@@ -706,23 +972,91 @@ class ToolExecutor:
                     )
                     approved = bool(self._confirm_callback(prompt))
                 if not approved:
+                    self._emit_audit(
+                        AuditEventType.APPROVAL_DENIED,
+                        tool_name=tool_call.name,
+                        target=approval_req.target,
+                        risk_tier=approval_req.risk_tier,
+                        action_hash=approval_req.action_hash,
+                        outcome="denied",
+                        reason="Execution denied by user",
+                        error_code="UserDenied",
+                        params=params,
+                    )
+                    self._emit_audit(
+                        AuditEventType.TOOL_CALL_DENIED,
+                        tool_name=tool_call.name,
+                        target=approval_req.target,
+                        risk_tier=approval_req.risk_tier,
+                        action_hash=approval_req.action_hash,
+                        outcome="denied",
+                        reason="Execution denied by user",
+                        error_code="UserDenied",
+                        params=params,
+                    )
                     return ToolResult(
                         tool_name=tool_call.name,
                         content=f"Tool '{tool_call.name}' execution denied by user.",
                         success=False,
                         metadata={"approval_request": approval_req.to_dict()},
                     )
+                grant_ok = self._emit_audit(
+                    AuditEventType.APPROVAL_GRANTED,
+                    tool_name=tool_call.name,
+                    target=approval_req.target,
+                    risk_tier=approval_req.risk_tier,
+                    action_hash=approval_req.action_hash,
+                    outcome="granted",
+                    params=params,
+                    fail_closed=True,
+                )
+                if not grant_ok:
+                    return ToolResult(
+                        tool_name=tool_call.name,
+                        content=(
+                            "Audit logging failed for privileged tool; "
+                            "execution aborted (fail-closed)."
+                        ),
+                        success=False,
+                        metadata={"approval_request": approval_req.to_dict()},
+                    )
+
+        req_info = approval_req or self.build_approval_request(
+            tool_call.name, params, tool=tool
+        )
+        # Fail-closed audit gate: state-changing/approval-gated tools MUST NOT
+        # execute if recording TOOL_CALL_STARTED fails. Read-only tools warn only.
+        started_ok = self._emit_audit(
+            AuditEventType.TOOL_CALL_STARTED,
+            tool_name=tool_call.name,
+            target=req_info.target,
+            risk_tier=req_info.risk_tier,
+            approval_id=approval_id or "",
+            action_hash=req_info.action_hash,
+            outcome="started",
+            params=params,
+            fail_closed=is_privileged,
+        )
+        if not started_ok:
+            return ToolResult(
+                tool_name=tool_call.name,
+                content=(
+                    "Audit logging failed for privileged tool; "
+                    "execution aborted (fail-closed)."
+                ),
+                success=False,
+            )
 
         # Emit start event. ``agent`` carries the managed-agent UUID so the
         # AgentExecutor's trace subscriber (which filters by agent_id) can
         # actually match this event — without it, every tool call is silently
-        # dropped from traces.
+        # dropped from traces. Arguments are scrubbed per N7.
         if self._bus:
             self._bus.publish(
                 EventType.TOOL_CALL_START,
                 {
                     "tool": tool_call.name,
-                    "arguments": params,
+                    "arguments": redact(params),
                     "agent": self._agent_id,
                 },
             )
@@ -731,9 +1065,11 @@ class ToolExecutor:
         timeout = tool.spec.timeout_seconds or self._default_timeout
         # perf_counter: time.time() is ~16 ms on Windows; fast tools read as 0 s.
         t0 = time.perf_counter()
+        exec_error_code = ""
         future = _TOOL_RUNNER.submit(tool.execute, **params)
         try:
             if future is None:
+                exec_error_code = "CapacityExhausted"
                 result = ToolResult(
                     tool_name=tool_call.name,
                     content=(
@@ -749,6 +1085,7 @@ class ToolExecutor:
             # function, but the bounded daemon runner prevents it from spawning an
             # unbounded number of workers or delaying interpreter shutdown.
             future.cancel()
+            exec_error_code = "TimeoutError"
             if self._bus:
                 self._bus.publish(
                     EventType.TOOL_TIMEOUT,
@@ -760,14 +1097,40 @@ class ToolExecutor:
                 success=False,
             )
         except Exception as exc:
+            exec_error_code = type(exc).__name__
             result = ToolResult(
                 tool_name=tool_call.name,
-                content=f"Tool execution error: {exc}",
+                content=f"Tool execution error: {redact(exc)}",
                 success=False,
             )
         latency = time.perf_counter() - t0
         result.latency_seconds = latency
         result.metadata["arguments"] = params
+
+        if result.success:
+            self._emit_audit(
+                AuditEventType.TOOL_CALL_SUCCEEDED,
+                tool_name=tool_call.name,
+                target=req_info.target,
+                risk_tier=req_info.risk_tier,
+                approval_id=approval_id or "",
+                action_hash=req_info.action_hash,
+                outcome="succeeded",
+                params=params,
+            )
+        else:
+            self._emit_audit(
+                AuditEventType.TOOL_CALL_FAILED,
+                tool_name=tool_call.name,
+                target=req_info.target,
+                risk_tier=req_info.risk_tier,
+                approval_id=approval_id or "",
+                action_hash=req_info.action_hash,
+                outcome="failed",
+                reason=str(result.content or ""),
+                error_code=exec_error_code or "ToolFailure",
+                params=params,
+            )
 
         # Auto-detect taints in results and fold them into the running session
         # taint so later calls (e.g. http_request) are gated on what earlier
@@ -829,23 +1192,24 @@ class ToolExecutor:
             except Exception:
                 logger.debug("Tool-output injection scan failed", exc_info=True)
 
-        # Emit end event
+        # Emit end event (scrub result summary per N7)
         if self._bus:
             result_text = str(result.content)[:10240] if result.content else ""
+            safe_result_text = (
+                str(redact(result_text, max_length=10240)) if result_text else ""
+            )
             # Pass through ToolResult.metadata so downstream consumers
             # (TraceCollector → TraceStep.metadata → SkillOptimizer) can
             # see skill-tagged invocations.  Filter to JSON-serializable
-            # values only — internal objects like TaintSet (added by the
-            # taint auto-detect above) must not leak to event subscribers
-            # since the trace store will JSON-serialize them later.
-            event_metadata = self._json_safe_metadata(result.metadata)
+            # values only and scrub secrets per N7 (e.g. arguments).
+            event_metadata = redact(self._json_safe_metadata(result.metadata))
             self._bus.publish(
                 EventType.TOOL_CALL_END,
                 {
                     "tool": tool_call.name,
                     "success": result.success,
                     "latency": latency,
-                    "result": result_text,
+                    "result": safe_result_text,
                     "metadata": event_metadata,
                     "agent": self._agent_id,
                 },

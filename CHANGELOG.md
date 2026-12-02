@@ -110,6 +110,9 @@ the offer silently did nothing.
 
 ### Security
 
+**Tamper-evident audit logging & N7 secret redaction (`security/audit.py`, `security/types.py`, `core/events.py`, `tools/_stubs.py`, `tools/approval_store.py`, `server/approval_routes.py`, F11).**
+Added versioned `AuditEvent` (`schema_version = "1.0"`), `AuditEventType` (tool start/success/fail/denied, full approval lifecycle, plus F12/F13 placeholders), central `redact()` helper (sensitive-key masking, API/AWS/GitHub/JWT/Bearer/private-key/base64/hex scrubbing, and length+SHA-256 truncation), and periodic SHA-256 Merkle root checkpoints (`audit_checkpoints`, `audit_chain_state`) so `verify_chain()` detects modification, deletion (including tail truncation), reordering, and insertion. Wired synchronous fail-closed audit gating into `ToolExecutor` (aborting state-changing/approval-gated tools on audit failure while allowing read-only warning fallback), `ApprovalStore`, `/v1/approvals/*`, and redacted `EventType.AUDIT_EVENT` bus publishing.
+
 **Approval engine v2: hash-bound, 15-minute, single-use approvals (`tools/_stubs.py`, `tools/approval_store.py`, `tools/proactive_tools.py`, `server/approval_routes.py`, F10).**
 Bound approvals to a canonical SHA-256 `action_hash` of `(action_type, target, parameters)` via `compute_action_hash` and `ApprovalRequest` in reload-exempt `tools/_stubs.py`. Approvals expire in 15 minutes by default, validate non-expired/hash-matched state at decision and execution time, consume atomically on single use (`consume_approved`), reject any parameter/target/action mutation, and surface full approval screen metadata (`action_type`, `target`, `parameters`, `risk_tier`, `source_run`, `action_hash`, `expires_at`, `consumed_at`) across `ToolExecutor`, `ApprovalStore`, `proactive_tools`, and `/v1/approvals/*`.
 
