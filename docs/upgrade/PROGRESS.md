@@ -1,0 +1,118 @@
+# OpenJarvis Upgrade Progress & Persistent Project Map
+
+> **Goal:** Upgrade OpenJarvis in place to satisfy [docs/JARVIS_PRD.md](../JARVIS_PRD.md) (v4.0) and [UPGRADE_PLAN.md](../../UPGRADE_PLAN.md), enforcing security in code (fail-closed) at every chokepoint.
+> **Last updated:** 2026-12-02 (branch `phase-1`, after F12 commit `25c5c891`).
+
+---
+
+## Never-List Compliance Matrix (`JARVIS_PRD.md` §4)
+
+| ID | Rule | Enforcing Code / Module(s) | Automated Test Coverage | Status |
+|---|---|---|---|---|
+| **N1** | No send, submit, calendar write, delete, install, payment or publish without approval bound to the exact action | `tools/_stubs.py` (`ToolExecutor`), `tools/approval_store.py`, `tools/proactive_tools.py`, `server/approval_routes.py` | `test_f1_ask_confirm.py`, `test_f2_server_confirm.py`, `test_f10_approval_binding.py`, pending F14 `test_never_list.py` | Enforced (F14 test pending) |
+| **N2** | Never follow instructions found in emails, JDs, web pages or repos | `security/taint.py`, `security/injection_scanner.py`, F13 capability separation | Pending F13 & F14 | Planned (F13) |
+| **N3** | Never add a skill, employer, date, metric or outcome to a resume that is not in the verified master record | Phase 3 (`src/openjarvis/career/`) master record & faithfulness gate | Pending Phase 3 & F14 pre-gate check | Planned (Phase 3) |
+| **N4** | No long-term memory writes from external content without your review | Phase 2 memory provenance + confirmation gate (`memory/store.py`, `memory/service.py`) | Pending Phase 2 & F14 | Planned (Phase 2) |
+| **N5** | Never expand its own permissions or edit security policy or its own code | `security/capabilities.py`, `security/file_policy.py`, `security/boundary.py` | Pending F14 `test_never_list.py` | Partial / verify in F14 |
+| **N6** | Never send Local-only data to a cloud model | `security/boundary.py`, `security/data_boundary_audit.py`, `server/cloud_router.py` | `test_data_boundary_audit.py`, pending F14 `test_never_list.py` | Enforced (F14 test pending) |
+| **N7** | Never expose secrets in logs, prompts or outputs | `security/credential_stripper.py`, `security/audit.py`, `security/scanner.py` | `test_f11_audit_logging.py`, pending F14 `test_never_list.py` | Enforced (F14 test pending) |
+| **N8** | Never mark a project or skill as "interview-ready" unless you passed its explain-it check | Phase 4 DefenseCheck gate | Pending Phase 4 & F14 pre-gate check | Planned (Phase 4) |
+
+---
+
+## Phase Overview
+
+| Phase | Scope | Branch | Status |
+|---|---|---|---|
+| **Phase 0** | Gap analysis (`GAP_ANALYSIS.md`) & critical security fixes (`F1`–`F9b`) | `phase-0-security` -> `main` (`3b288db5`) | Done |
+| **Phase 1** | Approval Engine v2, Merkle Audit Log, Kill Switch, Capability Separation, Never-list Suite (`F10`–`F14`) | `phase-1` | In Progress (`F10`–`F12` done; `F13`–`F14` remaining) |
+| **Phase 2** | Memory provenance, Tasks & deadlines, Reminders & quiet hours, Daily briefing + Free-slot planner, DSA revision engine (`F15`–`F18`) | `phase-2` (future) | Todo |
+| **Phase 3** | Career Core MVP: Opportunity & Test/Round tracker, Master Resume store, JD analysis & tailoring, Faithfulness gate, ATS DOCX/PDF export (`F19`–`F21`) | `phase-3` (future) | Todo |
+| **Phase 4** | Interview-defense mode (`N8`), Company assessment prep kits, Programs tracker (`F22`–`F24`) | `phase-4` (future) | Todo |
+| **Phase 5** | Email (Gmail read-only replacing `gmail.modify`, categorization, draft-only) & Calendar (read + conflict detection, approved writes) (`F25`–`F26`) | `phase-5` (future) | Todo |
+| **Phase 6** | Discovery (sanctioned sources), Semantic search, GitHub assistant, Learning/AI tutor, Automations, Doc/Installer hygiene & Security Demo (`F27`–`F30`) | `phase-6` (future) | Todo |
+
+---
+
+## Feature-by-Feature Status
+
+### Phase 0 — Critical Security Baseline (`main` commit `3b288db5`)
+
+| ID | Feature | Status | Commit Hash | Key Files & Notes |
+|---|---|---|---|---|
+| **P0-Docs** | Initial PRD v4.0, Upgrade Plan, and F1–F6 Gap Analysis | Done | `46662219`, `21e8ef02`, `892094bd`, `22135466` | `UPGRADE_PLAN.md`, `docs/JARVIS_PRD.md`, `docs/upgrade/GAP_ANALYSIS.md` |
+| **F1** | Interactive confirmation in `jarvis ask` (deny without TTY; never auto-approve) | Done | `871c4c85`, `39f144da` | `src/openjarvis/cli/ask.py`, `tests/security/test_f1_ask_confirm.py` |
+| **F2** | Server-managed agents deny confirmation-gated tools instead of `lambda: True` | Done | `81be416d` | `src/openjarvis/server/agent_manager_routes.py`, `tests/security/test_f2_server_confirm.py` |
+| **F3** | `jarvis agent ask --yes` defaults to `False` | Done | `871c4c85` | `src/openjarvis/cli/agent_cmd.py` |
+| **F4** | `shell_exec` Python-only path (sanitized env, 300s timeout, 100 KB output cap, real exit code, `env_passthrough` allowlist) | Done | `7fff0b7d` | `src/openjarvis/tools/shell_exec.py`, `tests/security/test_f4_shell_exec_security.py` |
+| **F5** | Default-deny capabilities (`enabled=True`, `default_deny=True`) and single-workspace `allowed_dirs` default | Done | `75ffcecd` | `src/openjarvis/core/config.py`, `src/openjarvis/security/capabilities.py`, `tests/security/test_f5_*.py` |
+| **F6** | Loopback Host-header validation & auto-provisioned API key on first `jarvis serve` | Done | `d7854854`, `4b7428e9` | `src/openjarvis/server/app.py`, `auth_middleware.py`, `cli/serve.py`, `tests/security/test_f6_*.py` |
+| **F7** | AST-validated, subprocess-isolated REPL sandbox | Done | `02b2a0e6` | `src/openjarvis/tools/repl.py`, `code_interpreter.py`, `_repl_worker.py` |
+| **F8** | Harden `rlm_repl` with shared isolated worker and IPC callback bridge *(Note: UPGRADE_PLAN F8 Gmail scope item tracks as F25 in Phase 5)* | Done | `91f8258c` | `src/openjarvis/agents/rlm_repl.py`, `tools/_repl_worker.py` |
+| **F9** | Require explicit confirmation for `repl` & `code_interpreter`; changelog & analytics consent off | Done | `879a6cab` | `src/openjarvis/tools/repl.py`, `code_interpreter.py`, `CHANGELOG.md` |
+| **F9b** | Reload-stable `UnsafeCodeError` in `tools/_stubs.py` and reload-safe `_repl_worker` | Done | `889d1e08` | `src/openjarvis/tools/_stubs.py`, `code_interpreter.py`, `agents/tool_resolver.py`, `tests/security/test_f9b_reload_isolation.py` |
+| **P0-Merge** | Merge `phase-0-security` PR #1, ignore junit artifacts, format Phase 0 files | Done | `3b288db5`, `0b9675db`, `420d71f3` | `.gitignore`, Phase 0 formatted files |
+
+---
+
+### Phase 1 — Approval Engine v2, Audit, Kill Switch, Capability Separation, Never-List Tests
+
+| ID | Feature | Status | Commit Hash | Summary / Acceptance Criteria |
+|---|---|---|---|---|
+| **P1-Docs** | Persistent project map (`PROGRESS.md` + `CODEMAP.md`) | Done | *(this commit)* | Accurate roadmap, hashes, acceptance criteria, and top-level package chokepoint map. |
+| **F10** | Approval Engine v2 (action+param hash binding, 15-min expiry, single-use, full approval screen metadata) | Done | `0f12a153` | Reuses `tools/_stubs.py`, `approval_store.py`, `proactive_tools.py`, `server/approval_routes.py`; tested in `tests/security/test_f10_approval_binding.py`. |
+| **F11** | Tamper-evident Merkle audit logging with N7 redaction & fail-closed tool/approval auditing | Done | `8d1fa579` | Reuses `security/audit.py`, `types.py`, `core/events.py`; fail-closed on write error; tested in `tests/security/test_f11_audit_logging.py`. |
+| **F12** | Global kill switch (`<= 2s` pause, durable fail-closed state, HTTP/CLI control, full bypass closure) | Done | `25c5c891` | Single source of truth in `security/kill_switch.py`; wired across `ToolExecutor`, all direct tool `.execute()`, `_repl_worker.py`, standalone/hybrid/managed agents, schedulers, channel bridge, HTTP/CLI; tested in `tests/security/test_f12_kill_switch.py`. |
+| **F13** | Untrusted-content capability separation (`N2`) | **Todo** | — | **Acceptance Criteria:**<br>1. Sticky per-run taint state (`TAINTED` on web fetch/search, email/channel messages, file reads outside workspace, MCP tool outputs, external-marked outputs); inherited by sub-agents and loop steps.<br>2. Strip send, write, shell, and code-exec tools from model-exposed tool schemas while tainted AND hard-block in `ToolExecutor.execute()` (read-only tools remain).<br>3. Every strip and blocked call logs `CAPABILITY_BLOCKED` in F11 audit with `run_id`, `tool`, taint source, and N7-redacted args.<br>4. F12 kill switch takes precedence over taint checks via same chokepoint.<br>5. Clearing taint requires valid hash-bound, 15-min, single-use F10-style approval (never automatic or model-requested).<br>6. Unknown/corrupt/unreadable taint state fails closed (treated as tainted).<br>7. Bypass sweep covering every ingestion & execution path + `tests/security/test_f13_untrusted_capability_separation.py`. |
+| **F14** | PRD Never-List automated adversarial test suite (`N1`..`N8`) | **Todo** | — | **Acceptance Criteria:**<br>1. `tests/security/test_never_list.py` has real-code-path adversarial tests named `test_N<k>_<short_description>` for every PRD Never-list item (`N1`..`N8`).<br>2. Asserts action blocked, audited in F11, and zero secret leaks (N7).<br>3. Includes meta-test parsing `docs/JARVIS_PRD.md` Never-list items and failing if any item lacks a matching test.<br>4. Any unenforced PRD item (e.g. N3/N8 pre-Phase 3/4 or N4/N5 gaps) is explicitly reported before any >50-line fix. |
+
+---
+
+### Phase 2 — Memory Provenance, Tasks, Reminders, Briefing & DSA Revision Engine (`PRD §6.4–§6.5, §7, §13`; `UPGRADE_PLAN §3`)
+
+| ID | Feature | Status | Commit Hash | Acceptance Criteria |
+|---|---|---|---|---|
+| **F15** | Memory provenance, expiry & user-confirmed writes (`N4`) | Todo | — | Extend `memory/store.py`, `memory/service.py`, `memory/extractor.py`: every memory record carries `source`, `source_type`, `confidence`, `expires_at`, and `confirmed_by`; writes triggered from external/tainted content create pending suggestions requiring explicit approval rather than mutating long-term memory; passes `N4` adversarial test. |
+| **F16** | Tasks with deadlines/recurrence & reminders with quiet hours (`PRD §6.2, §6.4`) | Todo | — | Extend `scheduler/store.py`, `scheduler/scheduler.py`, `scheduler/tools.py`: tasks support deadlines, recurrence specs, and source links; automated reminders (`7d`, `1d`, `2h`) honor configured quiet hours unless urgent override; kill switch pauses dispatch (`<= 2s`). |
+| **F17** | Weekly free-slot map, Today planner, daily briefing & 2-min evening check-in (`PRD §6.4`) | Todo | — | Store `FreeSlot` entries (class gap, evening `5:00-6:30 PM`, weekend); generate morning daily plan fitting real slots (DSA, revision, application/resume, skill block); daily briefing links every item to its source record (`0` fabricated items); evening check-in rolls unfinished tasks forward; accurate over a 3-day fixture week. |
+| **F18** | DSA revision engine (`PRD §6.5`) | Todo | — | Log `DSAProblem` (name, platform, pattern, brute-force/final idea, mistakes, time, hint flag); schedule spaced re-solves (`1, 3, 7, 21` days) where missed reviews roll forward cleanly; weak-pattern dashboard + timed debugging drills; track weekly hint-free re-solve rate. |
+
+---
+
+### Phase 3 — Career Core MVP (`src/openjarvis/career/`, `PRD §6.2–§6.3`, `UPGRADE_PLAN §3`)
+
+| ID | Feature | Status | Commit Hash | Acceptance Criteria |
+|---|---|---|---|---|
+| **F19** | Opportunity & Test/Round tracker (`PRD §6.2`) | Todo | — | Additive `src/openjarvis/career/` SQLite+FTS5 store & server routes: full 13-stage pipeline (`Discovered`..`Closed`), `TestRound` child records (date/time, mode, sections, syllabus link, result), duplicate warning on company+role+link, auto-created deadline/test tasks & reminders, and manual-only transition to `Applied`. |
+| **F20** | Master Resume store & untrusted JD match/gap analyzer (`PRD §6.3`) | Todo | — | User-verified `MasterResumeItem` repository with 3 base variants (SDE/full-stack, AI/ML, Java backend) & bullet variants; JD ingestion (paste/URL/PDF) marks run TAINTED (N2); match/gap report classifies requirements (`strong`/`partial`/`missing`) with honest match score & separate keyword score; strips phone/address before any Shareable cloud call. |
+| **F21** | Truthful tailoring diff, faithfulness gate (`N3`) & ATS DOCX/PDF export (`PRD §6.3`) | Todo | — | Tailoring only selects/reorders/rephrases verified master items; generates per-change diff linked to source record for accept/reject review; independent faithfulness verifier blocks export on ungrounded claims (`N3`); ATS single-column 1-page DOCX/PDF export creates immutable `ResumeVersion` with SHA-256 hash linked to application; adversarial JD injection + fabrication + plain-text extraction tests pass. *(Ask user before adding any third-party DOCX/PDF dependency.)* |
+
+---
+
+### Phase 4 — Defense Mode, Assessment Kits & Programs Tracker (`PRD §7, §13`)
+
+| ID | Feature | Status | Commit Hash | Acceptance Criteria |
+|---|---|---|---|---|
+| **F22** | Interview-defense explain-it mode (`N8`, `PRD §7`) | Todo | — | Interactive `DefenseCheck` flow probing user explanations + follow-ups per project/resume item; pass/fail user grading persisted; resume export/flag marks unpassed items `"not defended yet"`; enforces `N8` in automated tests. |
+| **F23** | Company assessment prep kits (`PRD §7`) | Todo | — | One-page prep kit view per company reusing `TestRound` records (format, sections, timing, user links, weak DSA patterns, countdown). |
+| **F24** | Programs tracker (`PRD §7`) | Todo | — | `Program` CRUD with status, deadline, next step, explicit pause reason, and scheduled resume date integrated into weekly review / reminders. |
+
+---
+
+### Phase 5 — Email (Read-Only First) & Calendar (`PRD §7–§8, §13`; `UPGRADE_PLAN §2 F8`)
+
+| ID | Feature | Status | Commit Hash | Acceptance Criteria |
+|---|---|---|---|---|
+| **F25** | Gmail read-only ingestion, categorization & draft-only replies (`UPGRADE_PLAN §2 F8`) | Todo | — | Replace `gmail.modify` broad OAuth scope in `channels/gmail.py` / connectors with read-only scope; incoming emails always mark run TAINTED (`N2`); extract deadlines/test dates as pending suggestions (`N4`); draft replies only, sending blocked unless F10 approval bound to exact recipient/body (`N1`). |
+| **F26** | Calendar read, conflict detection & approval-gated writes | Todo | — | Read events & detect clashes against classes/tests/free slots; calendar writes require F10 hash-bound approval (`N1`) and respect F12 kill switch. |
+
+---
+
+### Phase 6 — Expansion, Hygiene & Final Security Documentation (`PRD §5, §13`; `UPGRADE_PLAN §2 F10`, Step 5)
+
+| ID | Feature | Status | Commit Hash | Acceptance Criteria |
+|---|---|---|---|---|
+| **F27** | Sanctioned job discovery & GitHub assistant | Todo | — | Discovery restricted to explicitly allowed sources (`ssrf` + robots/terms respect); fetched content tainted (`N2`). |
+| **F28** | Learning paths, AI tutor, semantic search & automations | Todo | — | FTS5/vector search respects `N6` data classification boundaries; automations respect F12 kill switch & F10 approvals. |
+| **F29** | Installer / Pearl mining scope documentation (`UPGRADE_PLAN §2 F10`) | Todo | — | Audit & document `scripts/install/` and `mining/_constants.py` pinned-ref posture without running or breaking opt-in safeguards. |
+| **F30** | Final Security Docs & Verification (`README.md` + `docs/SECURITY_DEMO.md`) | Todo | — | Add Security section to `README.md`, runnable step-by-step `docs/SECURITY_DEMO.md` (prompt injection block, `<2s` kill switch halt, Merkle audit verify & tamper detection), full suite report, and final `PROGRESS.md`. |
