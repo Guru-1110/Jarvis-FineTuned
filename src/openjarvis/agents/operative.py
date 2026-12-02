@@ -113,10 +113,9 @@ class OperativeAgent(ToolUsingAgent):
             system_prompt=system_prompt,
             session_messages=session_messages,
         )
-        self._begin_tool_session_from_messages(messages)
+        self._begin_tool_session_from_messages(messages, context=context)
 
         # 5. Run function-calling tool loop
-        openai_tools = self._executor.get_openai_tools() if self._tools else []
         all_tool_results: list[ToolResult] = []
         turns = 0
         content = ""
@@ -142,6 +141,7 @@ class OperativeAgent(ToolUsingAgent):
             if self._loop_guard:
                 messages = self._loop_guard.compress_context(messages)
 
+            openai_tools = self._executor.get_openai_tools() if self._tools else []
             gen_kwargs: dict[str, Any] = {}
             if openai_tools:
                 gen_kwargs["tools"] = openai_tools

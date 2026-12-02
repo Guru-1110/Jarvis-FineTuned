@@ -571,6 +571,12 @@ class DigestCollectTool(BaseTool):
             summary_parts.append("=== ERRORS ===")
             summary_parts.extend(errors)
 
+        try:
+            from openjarvis.security.taint import mark_active_run_tainted
+
+            mark_active_run_tainted("digest_collect")
+        except Exception:
+            pass
         return ToolResult(
             tool_name="digest_collect",
             content="\n".join(summary_parts),
@@ -580,5 +586,7 @@ class DigestCollectTool(BaseTool):
                 "sources_ok": list(collected_docs.keys()),
                 "sources_failed": errors,
                 "total_items": sum(len(v) for v in collected_docs.values()),
+                "_external": True,
+                "_taint_source": "digest_collect",
             },
         )

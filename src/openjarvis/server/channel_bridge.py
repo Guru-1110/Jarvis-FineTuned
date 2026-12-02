@@ -266,17 +266,22 @@ class ChannelBridge:
                 f"Previous conversation:\n{context_str}\n\nCurrent message: {content}"
             )
 
+        from openjarvis.security.taint import tainted_run_scope
+
+        taint_src = f"channel:{channel_type or 'unknown'}"
         # Try DeepResearchAgent first
         if self._deep_research_agent is not None:
             try:
-                result = self._deep_research_agent.run(content)
+                with tainted_run_scope(taint_src):
+                    result = self._deep_research_agent.run(content)
                 response_text = result.content or "No results found."
             except Exception as exc:
                 logger.error("DeepResearch agent failed: %s", exc)
                 response_text = f"Research error: {exc}"
         elif self._system is not None:
             try:
-                result = self._system.ask(query)
+                with tainted_run_scope(taint_src):
+                    result = self._system.ask(query)
                 response_text = result.get("content", str(result))
             except Exception:
                 logger.exception("Error in JarvisSystem.ask()")

@@ -126,7 +126,11 @@ class ChannelAgent:
         session_id = msg.session_id or uuid.uuid4().hex[:16]
 
         try:
-            result = self._agent.run(msg.content)
+            from openjarvis.security.taint import tainted_run_scope
+
+            taint_src = f"channel:{msg.channel or 'unknown'}"
+            with tainted_run_scope(taint_src):
+                result = self._agent.run(msg.content)
             response_text: str = getattr(result, "content", str(result))
         except Exception as exc:  # noqa: BLE001
             friendly = (

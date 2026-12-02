@@ -231,6 +231,9 @@ class ApplyPatchTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         patch_text = params.get("patch", "")
         if not patch_text:
             return ToolResult(

@@ -1426,6 +1426,12 @@ async def _stream_managed_agent(
             tool_call_fragments: Dict[int, Dict[str, Any]] = {}
             current_finish_reason = None
 
+            dynamic_tools = stream_tool_executor.get_openai_tools()
+            if dynamic_tools:
+                stream_kwargs["tools"] = dynamic_tools
+            else:
+                stream_kwargs.pop("tools", None)
+
             try:
                 async for chunk in engine.stream_full(
                     messages_for_llm,
@@ -1926,7 +1932,12 @@ def create_agent_manager_router(
                                 )
 
                                 def handler(text: str) -> str:
-                                    result = agent_inst.run(text)
+                                    from openjarvis.security.taint import (
+                                        tainted_run_scope,
+                                    )
+
+                                    with tainted_run_scope("channel:imessage"):
+                                        result = agent_inst.run(text)
                                     return result.content or "No results."
 
                                 t = threading.Thread(

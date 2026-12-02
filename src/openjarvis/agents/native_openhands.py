@@ -78,6 +78,7 @@ class NativeOpenHandsAgent(ToolUsingAgent):
         capability_policy: Optional[Any] = None,
         agent_id: Optional[str] = None,
         rate_limiter: Optional[Any] = None,
+        kill_switch: Optional[Any] = None,
     ) -> None:
         super().__init__(
             engine,
@@ -92,6 +93,7 @@ class NativeOpenHandsAgent(ToolUsingAgent):
             capability_policy=capability_policy,
             agent_id=agent_id,
             rate_limiter=rate_limiter,
+            kill_switch=kill_switch,
         )
 
     def _expand_urls(self, text: str) -> tuple[str, bool]:
@@ -288,13 +290,18 @@ class NativeOpenHandsAgent(ToolUsingAgent):
     ) -> AgentResult:
         self._emit_turn_start(input)
 
-        tool_descriptions = build_tool_descriptions(self._tools)
+        if context is not None:
+            self._executor.begin_session([input], context=context)
         prompt_template = (
             load_system_prompt_override("native_openhands") or OPENHANDS_SYSTEM_PROMPT
         )
-        system_prompt = prompt_template.format(
-            tool_descriptions=tool_descriptions,
-        )
+
+        def _render_oh_prompt(tools_list: List[BaseTool]) -> str:
+            return prompt_template.format(
+                tool_descriptions=build_tool_descriptions(tools_list),
+            )
+
+        system_prompt = _render_oh_prompt(self._executor.exposed_tools())
 
         # Pre-fetch any URLs in the input so the LLM gets the content directly
         input, url_expanded = self._expand_urls(input)
@@ -362,8 +369,6 @@ class NativeOpenHandsAgent(ToolUsingAgent):
         last_json_data = False
         total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
-        # Build OpenAI-format tool schemas for native function calling
-        openai_tools = self._executor.get_openai_tools() if self._tools else []
         # Side dict for Gemini thought_signatures (ToolCall uses slots)
         _thought_sigs: dict[str, bytes] = {}
 
@@ -381,6 +386,8 @@ class NativeOpenHandsAgent(ToolUsingAgent):
             # Truncate before every generate call -- tool results may have
             # expanded the context beyond what the model supports.
             messages = self._truncate_if_needed(messages)
+            self._refresh_system_tool_descriptions(messages, _render_oh_prompt)
+            openai_tools = self._executor.get_openai_tools() if self._tools else []
 
             gen_kwargs: dict[str, Any] = {}
             if openai_tools:

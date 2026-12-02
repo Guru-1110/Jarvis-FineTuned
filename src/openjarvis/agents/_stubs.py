@@ -607,15 +607,42 @@ class ToolUsingAgent(BaseAgent):
             context,
             system_prompt=system_prompt,
         )
-        self._begin_tool_session_from_messages(messages)
+        self._begin_tool_session_from_messages(messages, context=context)
         return messages
 
-    def _begin_tool_session_from_messages(self, messages: List[Message]) -> None:
-        """Seed executor taint from the complete conversation for this run."""
+    def _begin_tool_session_from_messages(
+        self,
+        messages: List[Message],
+        context: Optional[AgentContext] = None,
+    ) -> None:
+        """Seed executor taint from conversation messages and context for this run."""
         executor = getattr(self, "_executor", None)
         if executor is not None:
-            executor.begin_session(
-                [message.text for message in messages if message.text]
+            try:
+                executor.begin_session(
+                    [message.text for message in messages if message.text],
+                    context=context,
+                )
+            except TypeError:
+                executor.begin_session(
+                    [message.text for message in messages if message.text]
+                )
+
+    def _refresh_system_tool_descriptions(
+        self,
+        messages: List[Message],
+        render_system_prompt: Any,
+    ) -> None:
+        """Update leading system message if tainted run stripped exposed tools."""
+        executor = getattr(self, "_executor", None)
+        if executor is None or not getattr(executor, "is_tainted", False):
+            return
+        updated_prompt = render_system_prompt(executor.exposed_tools())
+        if messages and messages[0].role == Role.SYSTEM:
+            messages[0] = Message(
+                role=Role.SYSTEM,
+                content=updated_prompt,
+                metadata=dict(messages[0].metadata),
             )
 
 

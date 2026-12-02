@@ -116,7 +116,10 @@ def run_slack_daemon(
         pt.start()
 
         try:
-            result = agent.run(text)
+            from openjarvis.security.taint import tainted_run_scope
+
+            with tainted_run_scope("channel:slack"):
+                result = agent.run(text)
             reply = _to_slack_fmt(result.content or "No results found.")
         except Exception as exc:
             reply = f"Error: {exc}"

@@ -15,11 +15,13 @@ import logging
 import queue
 import threading
 import time
+import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 from openjarvis.core.events import EventBus, EventType
 from openjarvis.core.types import ToolCall, ToolResult
@@ -65,12 +67,23 @@ _TARGET_PARAM_KEYS = (
 )
 
 
+_PREV_UNSAFE_CODE_ERROR = globals().get("UnsafeCodeError")
+
+
 class UnsafeCodeError(ValueError):
     """Raised when submitted code fails AST validation.
 
     Defined in reload-exempt ``openjarvis.tools._stubs`` so exception identity
     remains stable across ``importlib.reload`` of tool modules.
     """
+
+
+if (
+    isinstance(_PREV_UNSAFE_CODE_ERROR, type)
+    and issubclass(_PREV_UNSAFE_CODE_ERROR, ValueError)
+    and getattr(_PREV_UNSAFE_CODE_ERROR, "__module__", "") == __name__
+):
+    UnsafeCodeError = _PREV_UNSAFE_CODE_ERROR  # type: ignore[misc]
 
 
 class ApprovalError(ValueError):
@@ -348,6 +361,107 @@ def kill_switch_blocked_result(
     return None
 
 
+def taint_blocked_result(
+    tool_name: str,
+    *,
+    tool: Any = None,
+    params: Any = None,
+    audit_logger: Any = None,
+    bus: Any = None,
+) -> Optional[ToolResult]:
+    """Return a blocked ToolResult if active run taint strips *tool*."""
+    from openjarvis.security.taint import (
+        RunTaintState,
+        get_active_run_taint,
+        is_tool_stripped_when_tainted,
+    )
+
+    active = get_active_run_taint()
+    if active is None:
+        return None
+
+    try:
+        if not isinstance(active, RunTaintState):
+            is_tainted, sources, corrupt = (
+                True,
+                ("corrupt_taint_state",),
+                True,
+            )
+        else:
+            is_tainted, sources, corrupt = active.status_tuple()
+    except Exception:
+        is_tainted, sources, corrupt = True, ("unknown_or_corrupt_taint_state",), True
+
+    if not is_tainted:
+        return None
+
+    probe = tool
+    if probe is None:
+        probe = type(
+            "_ToolProbe",
+            (),
+            {"tool_id": tool_name, "spec": ToolSpec(name=tool_name, description="")},
+        )()
+    if not is_tool_stripped_when_tainted(probe):
+        return None
+
+    run_id = getattr(active, "run_id", "") or "unknown"
+    taint_source_str = ", ".join(sources) if sources else "external"
+    try:
+        from openjarvis.security.types import AuditEvent, AuditEventType, redact
+
+        safe_params = redact(
+            {
+                "run_id": run_id,
+                "taint_source": taint_source_str,
+                "arguments": params or {},
+            }
+        )
+        ev = AuditEvent(
+            event_type=AuditEventType.CAPABILITY_BLOCKED,
+            tool_name=tool_name,
+            action_type=tool_name,
+            target=extract_action_target(
+                params if isinstance(params, Mapping) else None
+            ),
+            risk_tier=infer_risk_tier(tool_name, spec=getattr(probe, "spec", None)),
+            source_run=run_id,
+            outcome="denied",
+            reason=f"Untrusted-content capability block ({taint_source_str})",
+            error_code="UntrustedCapabilityBlocked",
+            params_summary=safe_params
+            if isinstance(safe_params, dict)
+            else {"summary": safe_params},
+            actor=run_id,
+        )
+        persisted = False
+        if audit_logger is not None:
+            try:
+                audit_logger.log_audit(ev)
+                persisted = True
+            except Exception:
+                pass
+        if bus is not None:
+            bus.publish_audit_event({**ev.to_dict(), "_audit_persisted": persisted})
+    except Exception:
+        pass
+
+    return ToolResult(
+        tool_name=tool_name,
+        content=(
+            f"Capability denied (blocked while run '{run_id}' is tainted "
+            f"by untrusted content: {taint_source_str})."
+        ),
+        success=False,
+        metadata={
+            "capability_blocked": True,
+            "run_id": run_id,
+            "taint_sources": list(sources),
+            "corrupt_taint_state": corrupt,
+        },
+    )
+
+
 class BaseTool(ABC):
     """Base class for all tool implementations.
 
@@ -373,11 +487,25 @@ class BaseTool(ABC):
         content: str = "Tool execution blocked: kill switch engaged.",
         kill_switch: Any = None,
     ) -> Optional[ToolResult]:
-        """Defense-in-depth kill-switch check for direct ``tool.execute()`` calls."""
-        name = getattr(self, "tool_id", "") or self.spec.name
-        return kill_switch_blocked_result(
+        """Kill-switch & active-taint check for direct ``tool.execute()`` calls."""
+        name = getattr(self, "tool_id", "") or getattr(
+            getattr(self, "spec", None), "name", ""
+        )
+        ks_res = kill_switch_blocked_result(
             name, content=content, kill_switch=kill_switch
         )
+        if ks_res is not None:
+            return ks_res
+        return taint_blocked_result(name, tool=self)
+
+    def _taint_blocked(
+        self, params: Optional[Mapping[str, Any]] = None
+    ) -> Optional[ToolResult]:
+        """Defense-in-depth untrusted-run check for direct ``tool.execute()`` calls."""
+        name = getattr(self, "tool_id", "") or getattr(
+            getattr(self, "spec", None), "name", ""
+        )
+        return taint_blocked_result(name, tool=self, params=params)
 
     def to_openai_function(self) -> Dict[str, Any]:
         """Convert to OpenAI function-calling format."""
@@ -406,14 +534,23 @@ def _execute_with_cancel_event(
     cancel_event: Optional[threading.Event],
     function: Callable[..., Any],
     /,
+    run_taint: Any = None,
     **params: Any,
 ) -> Any:
-    if cancel_event is None:
-        return function(**params)
-    from openjarvis.security.kill_switch import bind_cancel_event
+    def _run() -> Any:
+        if cancel_event is None:
+            return function(**params)
+        from openjarvis.security.kill_switch import bind_cancel_event
 
-    with bind_cancel_event(cancel_event):
-        return function(**params)
+        with bind_cancel_event(cancel_event):
+            return function(**params)
+
+    if run_taint is None:
+        return _run()
+    from openjarvis.security.taint import run_taint_scope
+
+    with run_taint_scope(run_taint):
+        return _run()
 
 
 class ToolExecutor:
@@ -445,6 +582,8 @@ class ToolExecutor:
         queue_unapproved: bool = False,
         audit_logger: Optional[Any] = None,
         kill_switch: Optional[Any] = None,
+        taint_store: Optional[Any] = None,
+        taint_state_path: Optional[Union[str, Path]] = None,
     ) -> None:
         self._tools: Dict[str, BaseTool] = {t.spec.name: t for t in tools}
         self._bus = bus
@@ -457,22 +596,51 @@ class ToolExecutor:
         self._rate_limiter = rate_limiter
         self._approval_store = approval_store
         self._approval_callback = approval_callback
+        self._explicit_source_run = source_run
         self._source_run = source_run or agent_id
+        self._run_id: str = source_run or agent_id or f"run_{uuid.uuid4().hex[:12]}"
         self._queue_unapproved = queue_unapproved
         self._audit_logger = audit_logger
         self._kill_switch = kill_switch
+        self._taint_store = taint_store
+        self._taint_state_path = (
+            Path(taint_state_path) if taint_state_path is not None else None
+        )
+        self._audited_strips: Set[Tuple[int, str]] = set()
         # Running taint accumulated across this executor's tool calls. Data
         # detected as PII/secret in one tool's output taints every later call,
         # so a sink-policy violation (e.g. secret -> http_request) is caught
         # even though no single caller threads ``_taint`` through by hand.
-        # Without this the taint module is present but dormant end-to-end.
+        # Plus sticky per-run untrusted external taint (N2 capability separation).
+        self._taint_lock = threading.Lock()
         try:
-            from openjarvis.security.taint import TaintSet
+            from openjarvis.security.taint import (
+                RunTaintState,
+                TaintLabel,
+                TaintSet,
+                get_active_run_taint,
+                register_run_taint,
+                resolve_taint_state,
+            )
 
             self._session_taint: Any = TaintSet()
+            run_taint = RunTaintState(run_id=self._run_id)
+            if self._taint_state_path is not None:
+                run_taint = resolve_taint_state(self._taint_state_path)
+            elif self._taint_store is not None:
+                run_taint = resolve_taint_state(self._taint_store)
+            outer = get_active_run_taint()
+            if outer is not None:
+                run_taint.inherit_from(outer)
+            if run_taint.status_tuple()[0]:
+                self._session_taint = self._session_taint.union(
+                    TaintSet.from_labels(TaintLabel.EXTERNAL)
+                )
+            register_run_taint(run_taint)
+            self._run_taint: Any = run_taint
         except Exception:
             self._session_taint = None
-        self._taint_lock = threading.Lock()
+            self._run_taint = None
         # Scan untrusted (non-local) tool output for prompt-injection before it
         # is handed back to the model. Off unless the scanner imports cleanly.
         try:
@@ -482,20 +650,338 @@ class ToolExecutor:
         except Exception:
             self._injection_scanner = None
 
-    def begin_session(self, content: List[str] | None = None) -> None:
-        """Reset taint for one conversation and seed it from its history."""
+    @property
+    def run_id(self) -> str:
+        return self._run_id
+
+    def _get_taint_status(self) -> Tuple[bool, Tuple[str, ...], bool]:
+        """Return ``(is_tainted, sources, is_corrupt)`` (strictly fail-closed)."""
         try:
-            from openjarvis.security.taint import TaintSet, auto_detect_taint
+            from openjarvis.security.taint import (
+                RunTaintState,
+                TaintLabel,
+                TaintSet,
+                get_active_run_taint,
+                resolve_taint_state,
+            )
+        except Exception:
+            return (True, ("unknown_or_corrupt_taint_module",), True)
+
+        if self._taint_state_path is not None:
+            resolved = resolve_taint_state(self._taint_state_path)
+            tainted, srcs, corrupt = resolved.status_tuple()
+            if tainted or corrupt:
+                return (True, srcs, corrupt)
+        if self._taint_store is not None:
+            resolved = resolve_taint_state(self._taint_store)
+            tainted, srcs, corrupt = resolved.status_tuple()
+            if tainted or corrupt:
+                return (True, srcs, corrupt)
+
+        with self._taint_lock:
+            run_taint = self._run_taint
+            session_taint = self._session_taint
+            if not isinstance(run_taint, RunTaintState) or not isinstance(
+                session_taint, TaintSet
+            ):
+                return (True, ("unknown_or_corrupt_taint_state",), True)
+            outer = get_active_run_taint()
+            if outer is not None and outer is not run_taint:
+                run_taint.inherit_from(outer)
+            tainted, srcs, corrupt = run_taint.status_tuple()
+            if tainted or corrupt:
+                return (True, srcs, corrupt)
+            if session_taint.has(TaintLabel.EXTERNAL):
+                run_taint.mark_tainted("external_session_taint")
+                return run_taint.status_tuple()
+            return (False, (), False)
+
+    @property
+    def is_tainted(self) -> bool:
+        """Return True if run ingested untrusted content or taint is unknown."""
+        return self._get_taint_status()[0]
+
+    @property
+    def taint_sources(self) -> Tuple[str, ...]:
+        """Return active untrusted taint source labels for this run."""
+        return self._get_taint_status()[1]
+
+    def mark_tainted(self, source: str, *, corrupted: bool = False) -> None:
+        """Mark the current run tainted from *source* (sticky until F10 approval)."""
+        from openjarvis.security.taint import (
+            RunTaintState,
+            TaintLabel,
+            TaintSet,
+            register_run_taint,
+        )
+
+        with self._taint_lock:
+            if not isinstance(self._run_taint, RunTaintState):
+                self._run_taint = RunTaintState(
+                    run_id=self._run_id, tainted=True, corrupted=True
+                )
+            self._run_taint.mark_tainted(source, corrupted=corrupted)
+            register_run_taint(self._run_taint)
+            if isinstance(self._session_taint, TaintSet):
+                self._session_taint = self._session_taint.union(
+                    TaintSet.from_labels(TaintLabel.EXTERNAL)
+                )
+
+    def sync_taint_from(self, other: ToolExecutor) -> None:
+        """Propagate sticky external taint from *other* into this executor."""
+        if other is self:
+            return
+        tainted, sources, corrupt = other._get_taint_status()
+        if tainted or corrupt:
+            for src in sources or (f"inherited:{other.run_id}",):
+                self.mark_tainted(src, corrupted=corrupt)
+
+    def _emit_capability_blocked(
+        self,
+        *,
+        tool_name: str,
+        taint_sources: Sequence[str],
+        action_type: str,
+        reason: str,
+        params: Any = None,
+        risk_tier: str = "high",
+    ) -> None:
+        from openjarvis.security.types import AuditEventType
+
+        source_str = ", ".join(taint_sources) if taint_sources else "external"
+        summary_payload = {
+            "run_id": self._run_id,
+            "taint_source": source_str,
+            "arguments": params if params is not None else {},
+        }
+        self._emit_audit(
+            AuditEventType.CAPABILITY_BLOCKED,
+            tool_name=tool_name,
+            action_type=action_type,
+            target=extract_action_target(
+                params if isinstance(params, Mapping) else None
+            ),
+            risk_tier=risk_tier,
+            outcome="denied",
+            reason=reason,
+            error_code="UntrustedCapabilityBlocked",
+            params=summary_payload,
+            fail_closed=True,
+        )
+        if self._bus is not None:
+            self._bus.publish(
+                EventType.CAPABILITY_DENIED,
+                {
+                    "agent_id": self._agent_id,
+                    "run_id": self._run_id,
+                    "tool": tool_name,
+                    "taint_source": source_str,
+                    "reason": reason,
+                    "_audit_logged": True,
+                },
+            )
+
+    def begin_session(
+        self,
+        content: List[str] | None = None,
+        *,
+        context: Any = None,
+        taint_sources: Optional[Sequence[str]] = None,
+    ) -> None:
+        """Reset taint for one conversation and seed/inherit run taint."""
+        try:
+            from openjarvis.security.taint import (
+                RunTaintState,
+                TaintLabel,
+                TaintSet,
+                auto_detect_taint,
+                get_active_run_taint,
+                register_run_taint,
+                resolve_taint_state,
+            )
 
             taint = TaintSet()
             for text in content or []:
                 if text:
                     taint = taint.union(auto_detect_taint(str(text)))
+
+            new_run_id = (
+                self._explicit_source_run
+                or self._agent_id
+                or f"run_{uuid.uuid4().hex[:12]}"
+            )
+            run_state = RunTaintState(run_id=new_run_id)
+
+            if self._taint_state_path is not None:
+                run_state = resolve_taint_state(self._taint_state_path)
+            elif self._taint_store is not None:
+                run_state = resolve_taint_state(self._taint_store)
+
+            outer = get_active_run_taint()
+            if outer is not None:
+                run_state.inherit_from(outer)
+
+            if context is not None:
+                ctx_meta = getattr(context, "metadata", None)
+                if isinstance(ctx_meta, Mapping):
+                    if ctx_meta.get("tainted") or ctx_meta.get("_external"):
+                        ctx_srcs = ctx_meta.get("taint_sources") or [
+                            str(ctx_meta.get("_taint_source") or "inherited_context")
+                        ]
+                        for s in ctx_srcs:
+                            if s:
+                                run_state.mark_tainted(str(s))
+                        if ctx_meta.get("parent_run_id"):
+                            run_state.parent_run_id = str(ctx_meta["parent_run_id"])
+                conv = getattr(context, "conversation", None)
+                conv_msgs = (
+                    getattr(conv, "messages", None) if conv is not None else None
+                )
+                for msg in conv_msgs or ():
+                    m_meta = getattr(msg, "metadata", None)
+                    if isinstance(m_meta, Mapping) and (
+                        m_meta.get("_external")
+                        or m_meta.get("untrusted")
+                        or m_meta.get("_taint_source")
+                    ):
+                        run_state.mark_tainted(
+                            str(m_meta.get("_taint_source") or "conversation_external")
+                        )
+
+            for src in taint_sources or ():
+                if src:
+                    run_state.mark_tainted(str(src))
+
+            if run_state.status_tuple()[0]:
+                taint = taint.union(TaintSet.from_labels(TaintLabel.EXTERNAL))
+
             with self._taint_lock:
+                self._run_id = run_state.run_id
+                if not self._explicit_source_run:
+                    self._source_run = run_state.run_id
+                self._run_taint = run_state
                 self._session_taint = taint
-        except ImportError:
+                self._audited_strips.clear()
+                register_run_taint(run_state)
+        except Exception:
             with self._taint_lock:
                 self._session_taint = None
+                self._run_taint = None
+
+    def build_clear_taint_approval_request(
+        self,
+        *,
+        reason: str = "",
+        target_run: str = "",
+    ) -> ApprovalRequest:
+        """Build an F10 hash-bound ApprovalRequest for clearing run taint."""
+        from openjarvis.security.taint import TAINT_CLEAR_ACTION_TYPE
+
+        run_id = target_run or self._run_id
+        params = {
+            "run_id": run_id,
+            "taint_sources": list(self.taint_sources),
+            "reason": str(reason or ""),
+        }
+        return build_approval_request(
+            TAINT_CLEAR_ACTION_TYPE,
+            params,
+            risk_tier="high",
+            source_run=run_id,
+        )
+
+    def request_clear_taint_approval(self, *, reason: str = "") -> Any:
+        """Queue an F10 hash-bound pending approval to clear taint."""
+        from openjarvis.security.taint import TAINT_CLEAR_ACTION_TYPE
+
+        if self._approval_store is None:
+            raise ApprovalStateError(
+                "Approval store is required to request clear_taint"
+            )
+        ks = self._effective_kill_switch()
+        if ks.is_engaged():
+            from openjarvis.security.kill_switch import KillSwitchEngagedError
+
+            raise KillSwitchEngagedError(
+                "Cannot request clear_taint while kill switch is engaged."
+            )
+        params = {
+            "run_id": self._run_id,
+            "taint_sources": list(self.taint_sources),
+            "reason": str(reason or ""),
+        }
+        return self._approval_store.queue_action(
+            action_type=TAINT_CLEAR_ACTION_TYPE,
+            description=f"Clear untrusted taint on run '{self._run_id}'",
+            payload=params,
+            permission_key=f"{TAINT_CLEAR_ACTION_TYPE}:{self._run_id}",
+            tier="high",
+            source_run=self._run_id,
+        )
+
+    def clear_taint(
+        self,
+        approval_id: str,
+        *,
+        reason: str = "",
+        actor: str = "user",
+    ) -> bool:
+        """Clear untrusted taint ONLY via a valid single-use F10 bound approval."""
+        from openjarvis.security.kill_switch import KillSwitchEngagedError
+        from openjarvis.security.taint import (
+            TAINT_CLEAR_ACTION_TYPE,
+            TaintLabel,
+            TaintSet,
+            declassify,
+        )
+
+        ks = self._effective_kill_switch()
+        if ks.is_engaged():
+            raise KillSwitchEngagedError(
+                "Cannot clear taint while kill switch is engaged."
+            )
+
+        if not approval_id or not str(approval_id).strip():
+            raise ApprovalStateError("A valid approval_id is required to clear taint.")
+        if self._approval_store is None:
+            raise ApprovalStateError("Approval store is required to clear taint.")
+
+        bound_params = {
+            "run_id": self._run_id,
+            "taint_sources": list(self.taint_sources),
+            "reason": str(reason or ""),
+        }
+        ok, msg = self._approval_store.consume_approved(
+            approval_id,
+            action_type=TAINT_CLEAR_ACTION_TYPE,
+            payload=bound_params,
+            actor=actor,
+        )
+        if not ok:
+            low = str(msg).lower()
+            if "expired" in low:
+                raise ApprovalExpiredError(msg)
+            if "hash" in low or "mismatch" in low:
+                raise ApprovalHashMismatchError(msg)
+            raise ApprovalStateError(msg)
+
+        with self._taint_lock:
+            from openjarvis.security.taint import RunTaintState
+
+            if not isinstance(self._run_taint, RunTaintState):
+                self._run_taint = RunTaintState(run_id=self._run_id)
+            self._run_taint.clear_approved(approval_id)
+            if isinstance(self._session_taint, TaintSet):
+                self._session_taint = declassify(
+                    self._session_taint,
+                    TaintLabel.EXTERNAL,
+                    f"Cleared by approval {approval_id} ({actor}): {reason}",
+                )
+            else:
+                self._session_taint = TaintSet()
+            self._audited_strips.clear()
+
+        return True
 
     def build_approval_request(
         self,
@@ -688,6 +1174,41 @@ class ToolExecutor:
                 aborted=False,
             )
 
+        from openjarvis.security.taint import (
+            EXTERNAL_INGESTION_TOOLS,
+            TAINT_CLEAR_ACTION_TYPE,
+            is_tool_stripped_when_tainted,
+        )
+
+        if tool_call.name == TAINT_CLEAR_ACTION_TYPE:
+            try:
+                req_params: Any = (
+                    json.loads(tool_call.arguments) if tool_call.arguments else {}
+                )
+            except (json.JSONDecodeError, TypeError):
+                req_params = {"raw_arguments": tool_call.arguments}
+            _, sources, _ = self._get_taint_status()
+            self._emit_capability_blocked(
+                tool_name=tool_call.name,
+                taint_sources=sources or ("model_request",),
+                action_type=TAINT_CLEAR_ACTION_TYPE,
+                reason=(
+                    "Taint cannot be cleared by a model tool call; "
+                    "F10 approval required."
+                ),
+                params=req_params,
+                risk_tier="high",
+            )
+            return ToolResult(
+                tool_name=tool_call.name,
+                content=(
+                    "Capability blocked: run taint can only be cleared via an explicit "
+                    "hash-bound F10 user approval, never by tool invocation."
+                ),
+                success=False,
+                metadata={"capability_blocked": True, "run_id": self._run_id},
+            )
+
         if tool is None:
             self._emit_audit(
                 AuditEventType.TOOL_CALL_DENIED,
@@ -704,6 +1225,40 @@ class ToolExecutor:
 
         is_privileged = self._is_state_changing_tool(tool)
         tier = infer_risk_tier(tool_call.name, spec=tool.spec)
+
+        # Defense in depth (N2): hard-block stripped send/write/shell/code-exec tools
+        # on tainted runs (or when taint state is unknown/corrupt).
+        tainted_now, taint_sources, corrupt_taint = self._get_taint_status()
+        if tainted_now and is_tool_stripped_when_tainted(tool):
+            try:
+                blocked_params: Any = (
+                    json.loads(tool_call.arguments) if tool_call.arguments else {}
+                )
+            except (json.JSONDecodeError, TypeError):
+                blocked_params = {"raw_arguments": tool_call.arguments}
+            taint_src_str = ", ".join(taint_sources) if taint_sources else "external"
+            self._emit_capability_blocked(
+                tool_name=tool_call.name,
+                taint_sources=taint_sources,
+                action_type=tool_call.name,
+                reason=f"Untrusted-content capability block ({taint_src_str})",
+                params=blocked_params,
+                risk_tier=tier,
+            )
+            return ToolResult(
+                tool_name=tool_call.name,
+                content=(
+                    f"Capability denied: '{tool_call.name}' blocked while "
+                    f"run '{self._run_id}' is tainted ({taint_src_str})."
+                ),
+                success=False,
+                metadata={
+                    "capability_blocked": True,
+                    "run_id": self._run_id,
+                    "taint_sources": list(taint_sources),
+                    "corrupt_taint_state": corrupt_taint,
+                },
+            )
 
         # Parse arguments
         try:
@@ -1208,9 +1763,10 @@ class ToolExecutor:
                     pass
 
         ks.register_cancel_hook(_on_kill_switch)
+        run_taint_obj = self._run_taint
         future = _TOOL_RUNNER.submit(
             lambda **kw: _execute_with_cancel_event(
-                ks.cancel_event, tool.execute, **kw
+                ks.cancel_event, tool.execute, run_taint=run_taint_obj, **kw
             ),
             **params,
         )
@@ -1322,14 +1878,59 @@ class ToolExecutor:
 
         # Auto-detect taints in results and fold them into the running session
         # taint so later calls (e.g. http_request) are gated on what earlier
-        # tools surfaced.
+        # tools surfaced. Also propagate untrusted EXTERNAL taint for N2
+        # capability separation (sticky for the rest of the run).
+        res_meta = result.metadata if isinstance(result.metadata, dict) else {}
+        ext_taint = (
+            (not getattr(tool, "is_local", True))
+            or (tool_call.name in EXTERNAL_INGESTION_TOOLS)
+            or bool(res_meta.get("_external"))
+            or bool(res_meta.get("external"))
+            or bool(res_meta.get("outside_workspace"))
+        )
+        res_taint_obj = res_meta.get("_taint")
+        try:
+            from openjarvis.security.taint import TaintLabel, TaintSet
+
+            if isinstance(res_taint_obj, TaintSet) and res_taint_obj.has(
+                TaintLabel.EXTERNAL
+            ):
+                ext_taint = True
+        except ImportError:
+            pass
+
+        if ext_taint and not aborted_by_kill_switch:
+            taint_src = str(res_meta.get("_taint_source") or tool_call.name)
+            self.mark_tainted(taint_src)
+            if isinstance(result.metadata, dict):
+                result.metadata["_external"] = True
+                result.metadata.setdefault("_taint_source", taint_src)
+                try:
+                    from openjarvis.security.taint import TaintLabel, TaintSet
+
+                    prev = result.metadata.get("_taint")
+                    if isinstance(prev, TaintSet):
+                        result.metadata["_taint"] = prev.union(
+                            TaintSet.from_labels(TaintLabel.EXTERNAL)
+                        )
+                    else:
+                        result.metadata["_taint"] = TaintSet.from_labels(
+                            TaintLabel.EXTERNAL
+                        )
+                except ImportError:
+                    pass
+
         if result.success:
             try:
                 from openjarvis.security.taint import TaintSet, auto_detect_taint
 
                 detected = auto_detect_taint(result.content)
                 if detected and detected.labels:
-                    result.metadata["_taint"] = detected
+                    prev_meta_taint = result.metadata.get("_taint")
+                    if isinstance(prev_meta_taint, TaintSet):
+                        result.metadata["_taint"] = prev_meta_taint.union(detected)
+                    else:
+                        result.metadata["_taint"] = detected
                     with self._taint_lock:
                         if isinstance(self._session_taint, TaintSet):
                             self._session_taint = self._session_taint.union(detected)
@@ -1434,13 +2035,82 @@ class ToolExecutor:
             safe[key] = value
         return safe
 
+    def exposed_tools(self) -> List[BaseTool]:
+        """Return tools exposed to the model (strips unsafe caps when tainted).
+
+        Precedence: F12 kill switch wins (returns ``[]`` without emitting
+        ``CAPABILITY_BLOCKED``). When tainted or fail-closed corrupt/unknown,
+        send, write, shell, and code-exec tools are stripped and audited once
+        per taint epoch.
+        """
+        if self._effective_kill_switch().is_engaged():
+            return []
+
+        from openjarvis.security.taint import (
+            RunTaintState,
+            is_tool_stripped_when_tainted,
+        )
+
+        tainted, sources, _corrupt = self._get_taint_status()
+        if not tainted:
+            return list(self._tools.values())
+
+        with self._taint_lock:
+            epoch = (
+                self._run_taint.epoch
+                if isinstance(self._run_taint, RunTaintState)
+                else -1
+            )
+
+        taint_src_str = ", ".join(sources) if sources else "external"
+        kept: List[BaseTool] = []
+        for tool in self._tools.values():
+            if is_tool_stripped_when_tainted(tool):
+                tname = tool.spec.name
+                audit_key = (epoch, tname)
+                should_audit = False
+                with self._taint_lock:
+                    if audit_key not in self._audited_strips:
+                        self._audited_strips.add(audit_key)
+                        should_audit = True
+                if should_audit:
+                    self._emit_capability_blocked(
+                        tool_name=tname,
+                        taint_sources=sources,
+                        action_type="strip_capability",
+                        reason=(
+                            f"Stripped '{tname}' from model toolset ({taint_src_str})"
+                        ),
+                        params={
+                            "stripped_from": "model_tools",
+                            "taint_source": taint_src_str,
+                        },
+                        risk_tier=infer_risk_tier(tname, spec=tool.spec),
+                    )
+                continue
+            kept.append(tool)
+        return kept
+
     def available_tools(self) -> List[ToolSpec]:
-        """Return specs for all available tools."""
-        return [t.spec for t in self._tools.values()]
+        """Return specs for all currently exposed tools."""
+        return [t.spec for t in self.exposed_tools()]
 
     def get_openai_tools(self) -> List[Dict[str, Any]]:
-        """Return tools in OpenAI function-calling format."""
-        return [t.to_openai_function() for t in self._tools.values()]
+        """Return currently exposed tools in OpenAI function-calling format."""
+        return [t.to_openai_function() for t in self.exposed_tools()]
+
+    def get_tool_descriptions(
+        self,
+        *,
+        include_category: bool = True,
+        include_cost: bool = False,
+    ) -> str:
+        """Build descriptions for currently exposed tools only."""
+        return build_tool_descriptions(
+            self.exposed_tools(),
+            include_category=include_category,
+            include_cost=include_cost,
+        )
 
 
 def build_tool_descriptions(
@@ -1527,4 +2197,5 @@ __all__ = [
     "extract_action_target",
     "infer_risk_tier",
     "kill_switch_blocked_result",
+    "taint_blocked_result",
 ]

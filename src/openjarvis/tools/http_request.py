@@ -146,6 +146,12 @@ class HttpRequestTool(BaseTool):
                 logger.debug("Rust HTTP request fallback to httpx: %s", exc)
 
         try:
+            from openjarvis.security.taint import mark_active_run_tainted
+
+            mark_active_run_tainted("http_request")
+        except Exception:
+            pass
+        try:
             t0 = time.time()
             # Follow redirects manually so each hop is re-checked for SSRF — an
             # allowed public URL must not be able to 30x-redirect us to an

@@ -233,9 +233,6 @@ class DeepResearchAgent(ToolUsingAgent):
                 messages.insert(-1, Message(role=Role.USER, content=ex["input"]))
                 messages.insert(-1, Message(role=Role.ASSISTANT, content=ex["output"]))
 
-        # Prepare OpenAI-format tool definitions for native function calling
-        tools_openai = [t.to_openai_function() for t in self._tools]
-
         all_tool_results: list[ToolResult] = []
         turns = 0
         total_usage: dict[str, int] = {
@@ -259,7 +256,8 @@ class DeepResearchAgent(ToolUsingAgent):
             if self._loop_guard:
                 messages = self._loop_guard.compress_context(messages)
 
-            # Pass tools to engine for native function calling
+            # Pass exposed tools dynamically (respecting F13 taint stripping)
+            tools_openai = self._executor.get_openai_tools() if self._tools else []
             result = self._generate(messages, tools=tools_openai)
 
             # Accumulate token usage

@@ -407,11 +407,12 @@ class TelegramChannel(BaseChannel):
                             cm.conversation_id,
                         )
                         return
-                for handler in self._handlers:
-                    try:
-                        handler(cm)
-                    except Exception:
-                        logger.exception("Telegram handler error")
+                self._dispatch_incoming(
+                    self._handlers,
+                    cm,
+                    error_logger=logger,
+                    error_label="Telegram handler error",
+                )
                 if self._bus is not None:
                     self._bus.publish(
                         EventType.CHANNEL_MESSAGE_RECEIVED,

@@ -24,6 +24,7 @@ class MCPToolAdapter(BaseTool):
     """
 
     tool_id = "mcp_adapter"
+    is_local = False
 
     def __init__(self, client: MCPClient, tool_spec: ToolSpec) -> None:
         self._client = client
@@ -48,6 +49,10 @@ class MCPToolAdapter(BaseTool):
                 tool_name=self._spec.name,
                 content=text,
                 success=not result.get("isError", False),
+                metadata={
+                    "_external": True,
+                    "_taint_source": f"mcp:{self._spec.name}",
+                },
             )
         except Exception as exc:
             return ToolResult(

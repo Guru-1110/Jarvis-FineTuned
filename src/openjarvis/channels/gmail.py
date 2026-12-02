@@ -260,11 +260,12 @@ class GmailChannel(BaseChannel):
                         conversation_id=msg.get("threadId", ""),
                     )
 
-                    for handler in self._handlers:
-                        try:
-                            handler(cm)
-                        except Exception:
-                            logger.exception("Gmail handler error")
+                    self._dispatch_incoming(
+                        self._handlers,
+                        cm,
+                        error_logger=logger,
+                        error_label="Gmail handler error",
+                    )
 
                     if self._bus is not None:
                         self._bus.publish(
