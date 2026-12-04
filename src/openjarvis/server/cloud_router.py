@@ -370,28 +370,13 @@ async def list_local_models() -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-async def stream_cloud(
+async def _stream_cloud_raw(
+    provider: str,
     model: str,
     messages: Sequence[Message],
-    temperature: float = 0.7,
-    max_tokens: int = 1024,
-    *,
-    audit_logger: Any = None,
-    bus: Any = None,
+    temperature: float,
+    max_tokens: int,
 ) -> AsyncIterator[str]:
-    """Stream tokens from a cloud provider for the given model."""
-    from openjarvis.security.boundary import enforce_cloud_egress
-
-    provider = get_provider(model)
-    enforce_cloud_egress(
-        messages,
-        model=model,
-        destination=f"cloud_router:{provider}",
-        is_cloud_target=True,
-        audit_logger=audit_logger,
-        bus=bus,
-    )
-
     if provider == "openai":
         async for token in _stream_openai(model, messages, temperature, max_tokens):
             yield token
@@ -455,3 +440,44 @@ async def stream_cloud(
 
     else:
         raise ValueError(f"Unknown cloud provider for model: {model!r}")
+
+
+async def stream_cloud(
+    model: str,
+    messages: Sequence[Message],
+    temperature: float = 0.7,
+    max_tokens: int = 1024,
+    *,
+    audit_logger: Any = None,
+    bus: Any = None,
+) -> AsyncIterator[str]:
+    """Stream tokens from a cloud provider with pre-yield N7 redaction."""
+    from openjarvis.security.boundary import enforce_cloud_egress
+    from openjarvis.security.guardrails import StreamingRedactor
+    from openjarvis.security.scanner import PIIScanner, SecretScanner
+    from openjarvis.security.types import RedactionMode
+
+    provider = get_provider(model)
+    enforce_cloud_egress(
+        messages,
+        model=model,
+        destination=f"cloud_router:{provider}",
+        is_cloud_target=True,
+        audit_logger=audit_logger,
+        bus=bus,
+    )
+
+    redactor = StreamingRedactor(
+        [SecretScanner(), PIIScanner()],
+        mode=RedactionMode.REDACT,
+        bus=bus,
+        alert_mode_label="cloud_stream_pre_yield",
+        audit_logger=audit_logger,
+    )
+    async for raw_token in _stream_cloud_raw(
+        provider, model, messages, temperature, max_tokens
+    ):
+        for safe_tok in redactor.feed(raw_token):
+            yield safe_tok
+    for safe_tok in redactor.flush():
+        yield safe_tok
