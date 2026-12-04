@@ -360,8 +360,10 @@ def serve(
 
     # Apply security guardrails
     from openjarvis.security import setup_security
+    from openjarvis.security.capabilities import lock_capability_policy
 
     sec = setup_security(config, engine, bus)
+    lock_capability_policy(sec.capability_policy)
     engine = sec.engine
 
     # If cloud API keys are set, prepare a cloud engine. We build the

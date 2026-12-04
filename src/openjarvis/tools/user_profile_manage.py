@@ -86,6 +86,14 @@ class UserProfileManageTool(BaseTool):
                 success=False,
                 content="Entry cannot be empty.",
             )
+        from openjarvis.security.file_policy import protected_path_reason
+
+        if reason := protected_path_reason(self._user_path):
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content=f"Access denied (N5): cannot modify {reason}.",
+            )
         self._user_path.parent.mkdir(parents=True, exist_ok=True)
         existing = self._user_path.read_text() if self._user_path.exists() else ""
         self._user_path.write_text(existing.rstrip() + f"\n- {entry}\n")
@@ -96,6 +104,14 @@ class UserProfileManageTool(BaseTool):
         )
 
     def _update(self, old: str, new: str) -> ToolResult:
+        from openjarvis.security.file_policy import protected_path_reason
+
+        if reason := protected_path_reason(self._user_path):
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content=f"Access denied (N5): cannot modify {reason}.",
+            )
         if not self._user_path.exists():
             return ToolResult(
                 tool_name=self.spec.name,
@@ -117,6 +133,14 @@ class UserProfileManageTool(BaseTool):
         )
 
     def _remove(self, entry: str) -> ToolResult:
+        from openjarvis.security.file_policy import protected_path_reason
+
+        if reason := protected_path_reason(self._user_path):
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content=f"Access denied (N5): cannot modify {reason}.",
+            )
         if not self._user_path.exists():
             return ToolResult(
                 tool_name=self.spec.name,

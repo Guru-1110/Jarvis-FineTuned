@@ -4,12 +4,34 @@ from __future__ import annotations
 
 import json
 import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 logger = logging.getLogger(__name__)
+
+_capability_runtime_depth: ContextVar[int] = ContextVar(
+    "_capability_runtime_depth",
+    default=0,
+)
+
+
+@contextmanager
+def capability_runtime_scope() -> Iterator[None]:
+    """Activate an irreversible-while-active capability expansion lock scope."""
+    token = _capability_runtime_depth.set(_capability_runtime_depth.get() + 1)
+    try:
+        yield
+    finally:
+        _capability_runtime_depth.reset(token)
+
+
+def is_capability_runtime_locked() -> bool:
+    """Return True if execution is currently inside an active agent/tool context."""
+    return _capability_runtime_depth.get() > 0
 
 
 def _glob_match(pattern: str, text: str) -> bool:
@@ -85,6 +107,10 @@ class CapabilityPolicy:
     ) -> None:
         self._policies: Dict[str, AgentPolicy] = {}
         self._default_deny = default_deny
+        self._locked: bool = False
+        self._init_complete: bool = False
+        self._audit_logger: Optional[Any] = None
+        self._bus: Optional[Any] = None
 
         from openjarvis._rust_bridge import RUST_AVAILABLE, get_rust_module
 
@@ -95,9 +121,119 @@ class CapabilityPolicy:
 
         if policy_path:
             self._load_file(Path(policy_path))
+        self._init_complete = True
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if getattr(self, "_init_complete", False):
+            locked = getattr(self, "_locked", False) or is_capability_runtime_locked()
+            if locked and name in {
+                "_locked",
+                "_default_deny",
+                "_policies",
+                "_rust_impl",
+            }:
+                raise PermissionError(
+                    "N5: CapabilityPolicy is locked and cannot be weakened at runtime"
+                )
+        object.__setattr__(self, name, value)
+
+    @property
+    def is_locked(self) -> bool:
+        """Return True if locked permanently or inside an active runtime scope."""
+        return self._locked or is_capability_runtime_locked()
+
+    def lock(self) -> None:
+        """One-way lock preventing runtime permission expansion for process lifetime."""
+        object.__setattr__(self, "_locked", True)
+
+    def attach_audit(
+        self,
+        audit_logger: Optional[Any] = None,
+        bus: Optional[Any] = None,
+    ) -> None:
+        """Attach audit destinations for denied runtime expansion attempts."""
+        if audit_logger is not None and self._audit_logger is None:
+            object.__setattr__(self, "_audit_logger", audit_logger)
+        if bus is not None and self._bus is None:
+            object.__setattr__(self, "_bus", bus)
+
+    def _emit_expansion_blocked(
+        self,
+        *,
+        action: str,
+        agent_id: str = "",
+        capability: str = "",
+        pattern: str = "",
+    ) -> None:
+        reason = f"N5: runtime capability expansion blocked ({action})"
+        ev = None
+        persisted = False
+        try:
+            from openjarvis.security.types import AuditEvent, AuditEventType
+
+            ev = AuditEvent(
+                event_type=AuditEventType.CAPABILITY_BLOCKED,
+                action_type=action,
+                target=capability or pattern,
+                source_run=agent_id,
+                outcome="blocked",
+                reason=reason,
+                error_code="CapabilityExpansionBlocked",
+                params_summary={
+                    "never_list": "N5",
+                    "action": action,
+                    "agent_id": agent_id,
+                    "capability": capability,
+                    "pattern": pattern,
+                },
+                actor=agent_id,
+            )
+        except Exception as exc:
+            logger.debug("AuditEvent build failed on N5 capability block: %s", exc)
+
+        if ev is not None and self._audit_logger is not None:
+            try:
+                self._audit_logger.log_audit(ev)
+                persisted = True
+            except Exception as exc:
+                logger.debug("Audit log failed on N5 capability block: %s", exc)
+        if self._bus is not None:
+            try:
+                if ev is not None and hasattr(self._bus, "publish_audit_event"):
+                    self._bus.publish_audit_event(
+                        {**ev.to_dict(), "_audit_persisted": persisted}
+                    )
+                from openjarvis.core.events import Event, EventType
+
+                self._bus.publish(
+                    Event(
+                        event_type=EventType.SECURITY_ALERT,
+                        data={
+                            "source": "capability_policy",
+                            "never_list": "N5",
+                            "action": action,
+                            "agent_id": agent_id,
+                            "capability": capability,
+                            "reason": reason,
+                        },
+                    )
+                )
+            except Exception as exc:
+                logger.debug("Bus publish failed on N5 capability block: %s", exc)
 
     def grant(self, agent_id: str, capability: str, pattern: str = "*") -> None:
         """Grant a capability to an agent."""
+        if self._locked or (self._init_complete and is_capability_runtime_locked()):
+            self._emit_expansion_blocked(
+                action="grant",
+                agent_id=agent_id,
+                capability=capability,
+                pattern=pattern,
+            )
+            raise PermissionError(
+                "N5: CapabilityPolicy is locked; "
+                "runtime permission expansion is forbidden"
+            )
         policy = self._policies.setdefault(
             agent_id,
             AgentPolicy(agent_id=agent_id),
@@ -173,6 +309,14 @@ class CapabilityPolicy:
 
     def _load_file(self, path: Path) -> None:
         """Load an explicitly configured policy, rejecting incomplete policy data."""
+        from openjarvis.security.file_policy import register_protected_policy_path
+
+        register_protected_policy_path(path)
+        if self._locked or (self._init_complete and is_capability_runtime_locked()):
+            self._emit_expansion_blocked(action="load_file", pattern=str(path))
+            raise PermissionError(
+                "N5: CapabilityPolicy is locked; runtime policy loading is forbidden"
+            )
         # A missing/malformed file must not silently discard configured denies.
         # Validate the complete document before applying any grants.
         data = json.loads(path.read_text())
@@ -213,6 +357,9 @@ class CapabilityPolicy:
 
     def save(self, path: Path) -> None:
         """Save policy to a JSON file."""
+        from openjarvis.security.file_policy import register_protected_policy_path
+
+        register_protected_policy_path(path)
         agents = []
         for agent_id, policy in self._policies.items():
             agents.append(
@@ -360,11 +507,20 @@ def canonical_tool_capabilities(tool: Any) -> List[str]:
     return []
 
 
+def lock_capability_policy(policy: Any) -> None:
+    """Lock *policy* permanently against runtime expansion when supported."""
+    if policy is not None and hasattr(policy, "lock"):
+        policy.lock()
+
+
 __all__ = [
     "AgentPolicy",
     "Capability",
     "CapabilityGrant",
     "CapabilityPolicy",
+    "capability_runtime_scope",
     "canonical_tool_capabilities",
     "DEFAULT_TOOL_CAPABILITIES",
+    "is_capability_runtime_locked",
+    "lock_capability_policy",
 ]

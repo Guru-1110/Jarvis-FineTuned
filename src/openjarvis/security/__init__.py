@@ -142,6 +142,9 @@ def setup_security(
     except Exception as exc:
         logger.debug("Failed to wire kill switch: %s", exc)
 
+    if cap_policy is not None and hasattr(cap_policy, "attach_audit"):
+        cap_policy.attach_audit(audit_logger=audit, bus=bus)
+
     return SecurityContext(
         engine=engine,
         capability_policy=cap_policy,

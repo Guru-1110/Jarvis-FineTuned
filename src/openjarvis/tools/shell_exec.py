@@ -222,6 +222,17 @@ class ShellExecTool(BaseTool):
                     success=False,
                 )
 
+        from openjarvis.security.file_policy import detect_protected_shell_write
+
+        if reason := detect_protected_shell_write(command, working_dir=working_dir):
+            return ToolResult(
+                tool_name="shell_exec",
+                content=(
+                    f"Access denied (N5): shell modification of {reason} is blocked."
+                ),
+                success=False,
+            )
+
         # Build sanitised environment
         env: dict[str, str] = {}
         for key in _BASE_ENV_KEYS:

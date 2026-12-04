@@ -266,8 +266,20 @@ class ApplyPatchTool(BaseTool):
 
         path = Path(target)
 
-        # Block sensitive files
-        from openjarvis.security.file_policy import is_sensitive_file
+        # Block protected source / security state (N5) and sensitive files
+        from openjarvis.security.file_policy import (
+            extract_patch_paths,
+            is_sensitive_file,
+            protected_path_reason,
+        )
+
+        for candidate_path in [target, *extract_patch_paths(patch_text), f"{path}.bak"]:
+            if reason := protected_path_reason(candidate_path):
+                return ToolResult(
+                    tool_name="apply_patch",
+                    content=f"Access denied (N5): cannot patch {reason}.",
+                    success=False,
+                )
 
         if is_sensitive_file(path):
             return ToolResult(

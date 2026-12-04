@@ -88,6 +88,14 @@ class MemoryManageTool(BaseTool):
                 success=False,
                 content="Entry cannot be empty.",
             )
+        from openjarvis.security.file_policy import protected_path_reason
+
+        if reason := protected_path_reason(self._memory_path):
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content=f"Access denied (N5): cannot modify {reason}.",
+            )
         self._memory_path.parent.mkdir(parents=True, exist_ok=True)
         existing = self._memory_path.read_text() if self._memory_path.exists() else ""
         self._memory_path.write_text(existing.rstrip() + f"\n- {entry}\n")
@@ -98,6 +106,14 @@ class MemoryManageTool(BaseTool):
         )
 
     def _update(self, old: str, new: str) -> ToolResult:
+        from openjarvis.security.file_policy import protected_path_reason
+
+        if reason := protected_path_reason(self._memory_path):
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content=f"Access denied (N5): cannot modify {reason}.",
+            )
         if not self._memory_path.exists():
             return ToolResult(
                 tool_name=self.spec.name,
@@ -119,6 +135,14 @@ class MemoryManageTool(BaseTool):
         )
 
     def _remove(self, entry: str) -> ToolResult:
+        from openjarvis.security.file_policy import protected_path_reason
+
+        if reason := protected_path_reason(self._memory_path):
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content=f"Access denied (N5): cannot modify {reason}.",
+            )
         if not self._memory_path.exists():
             return ToolResult(
                 tool_name=self.spec.name,

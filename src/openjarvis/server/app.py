@@ -490,6 +490,22 @@ def create_app(
     app.state.capability_policy = capability_policy
     app.state.rate_limiter = rate_limiter
     app.state.audit_logger = audit_logger
+    from openjarvis.security.capabilities import lock_capability_policy
+
+    if capability_policy is not None and hasattr(capability_policy, "attach_audit"):
+        capability_policy.attach_audit(audit_logger=audit_logger, bus=bus)
+    lock_capability_policy(capability_policy)
+
+    @app.on_event("startup")
+    async def _lock_capability_policy_on_startup() -> None:
+        cap = getattr(app.state, "capability_policy", None)
+        if cap is not None and hasattr(cap, "attach_audit"):
+            cap.attach_audit(
+                audit_logger=getattr(app.state, "audit_logger", None),
+                bus=getattr(app.state, "bus", None),
+            )
+        lock_capability_policy(cap)
+
     try:
         from openjarvis.security.kill_switch import get_kill_switch
 

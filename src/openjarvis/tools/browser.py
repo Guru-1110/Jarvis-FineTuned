@@ -518,6 +518,16 @@ class BrowserScreenshotTool(BaseTool):
         path = params.get("path")
         full_page = params.get("full_page", False)
 
+        if path:
+            from openjarvis.security.file_policy import protected_path_reason
+
+            if reason := protected_path_reason(str(path)):
+                return ToolResult(
+                    tool_name="browser_screenshot",
+                    content=f"Access denied (N5): cannot write screenshot to {reason}.",
+                    success=False,
+                )
+
         try:
             page = _session.page
             screenshot_bytes = page.screenshot(full_page=full_page)

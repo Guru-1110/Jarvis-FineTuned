@@ -118,6 +118,9 @@ def imessage_start(
         config = load_config()
         bus = EventBus(record_history=False)
         security = setup_security(config, OllamaEngine(), bus)
+        from openjarvis.security.capabilities import lock_capability_policy
+
+        lock_capability_policy(security.capability_policy)
         engine = security.engine
         store = KnowledgeStore()
         retriever = TwoStageRetriever(store)

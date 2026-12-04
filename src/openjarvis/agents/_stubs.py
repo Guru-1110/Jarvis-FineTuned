@@ -67,6 +67,44 @@ class BaseAgent(ABC):
     required_capabilities: tuple[str, ...] = ()
     uses_direct_operations: bool = False
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        raw_run = cls.__dict__.get("run")
+        if (
+            raw_run is not None
+            and callable(raw_run)
+            and not getattr(raw_run, "_n5_capability_scoped", False)
+        ):
+            import functools
+            import inspect
+
+            if inspect.iscoroutinefunction(raw_run):
+
+                @functools.wraps(raw_run)
+                async def _scoped_async_run(self: Any, *args: Any, **rk: Any) -> Any:
+                    from openjarvis.security.capabilities import (
+                        capability_runtime_scope,
+                    )
+
+                    with capability_runtime_scope():
+                        return await raw_run(self, *args, **rk)
+
+                _scoped_async_run._n5_capability_scoped = True  # type: ignore[attr-defined]
+                setattr(cls, "run", _scoped_async_run)
+            else:
+
+                @functools.wraps(raw_run)
+                def _scoped_sync_run(self: Any, *args: Any, **rk: Any) -> Any:
+                    from openjarvis.security.capabilities import (
+                        capability_runtime_scope,
+                    )
+
+                    with capability_runtime_scope():
+                        return raw_run(self, *args, **rk)
+
+                _scoped_sync_run._n5_capability_scoped = True  # type: ignore[attr-defined]
+                setattr(cls, "run", _scoped_sync_run)
+
     def __init__(
         self,
         engine: InferenceEngine,

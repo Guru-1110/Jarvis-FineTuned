@@ -314,6 +314,23 @@ class GitCommitTool(BaseTool):
         repo_path = params.get("repo_path", ".")
         files = params.get("files")
 
+        from openjarvis.security.file_policy import protected_path_reason
+
+        if reason := protected_path_reason(repo_path):
+            return ToolResult(
+                tool_name="git_commit",
+                content=f"Access denied (N5): cannot commit inside {reason}.",
+                success=False,
+            )
+        if files:
+            for item in [f.strip() for f in files.split(",") if f.strip()]:
+                if reason := protected_path_reason(item, working_dir=repo_path):
+                    return ToolResult(
+                        tool_name="git_commit",
+                        content=f"Access denied (N5): cannot stage/commit {reason}.",
+                        success=False,
+                    )
+
         # Stage files if specified
         if files:
             file_list = [f.strip() for f in files.split(",") if f.strip()]

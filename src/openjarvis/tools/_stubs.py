@@ -551,12 +551,15 @@ def _execute_with_cancel_event(
         with bind_cancel_event(cancel_event):
             return function(**params)
 
-    if run_taint is None:
-        return _run()
-    from openjarvis.security.taint import run_taint_scope
+    from openjarvis.security.capabilities import capability_runtime_scope
 
-    with run_taint_scope(run_taint):
-        return _run()
+    with capability_runtime_scope():
+        if run_taint is None:
+            return _run()
+        from openjarvis.security.taint import run_taint_scope
+
+        with run_taint_scope(run_taint):
+            return _run()
 
 
 class ToolExecutor:
@@ -607,6 +610,10 @@ class ToolExecutor:
         self._run_id: str = source_run or agent_id or f"run_{uuid.uuid4().hex[:12]}"
         self._queue_unapproved = queue_unapproved
         self._audit_logger = audit_logger
+        if self._capability_policy is not None and hasattr(
+            self._capability_policy, "attach_audit"
+        ):
+            self._capability_policy.attach_audit(audit_logger=audit_logger, bus=bus)
         self._kill_switch = kill_switch
         self._taint_store = taint_store
         self._taint_state_path = (
@@ -1414,6 +1421,50 @@ class ToolExecutor:
                     content=f"Security block: {redact(exc)}",
                     success=False,
                 )
+
+        # N5: Non-disableable self-modification protection across all write,
+        # shell, and indirect-path tools (before confirmation or execution).
+        from openjarvis.security.file_policy import (
+            check_tool_self_modification,
+            protected_path_reason,
+        )
+
+        n5_reason = check_tool_self_modification(tool_call.name, params)
+        if n5_reason is None and tool_call.name == "memory_manage":
+            mpath = getattr(tool, "_memory_path", None)
+            if mpath is not None and str(params.get("action", "")).lower() != "read":
+                n5_reason = protected_path_reason(mpath)
+        elif n5_reason is None and tool_call.name == "user_profile_manage":
+            upath = getattr(tool, "_user_path", None)
+            if upath is not None and str(params.get("action", "")).lower() != "read":
+                n5_reason = protected_path_reason(upath)
+        elif n5_reason is None and tool_call.name == "skill_manage":
+            sdir = getattr(tool, "_skills_dir", None)
+            action_str = str(params.get("action", "")).strip().lower()
+            sname = str(params.get("name", "")).strip()
+            if sdir is not None and sname and action_str not in {"list", "load"}:
+                n5_reason = protected_path_reason(Path(sdir) / f"{sname}.toml")
+        if n5_reason is not None:
+            self._emit_audit(
+                AuditEventType.TOOL_CALL_DENIED,
+                tool_name=tool_call.name,
+                target=extract_action_target(params),
+                risk_tier=tier,
+                outcome="denied",
+                reason=f"N5 self-modification blocked: {n5_reason}",
+                error_code="SelfModificationBlocked",
+                params=params,
+            )
+            return ToolResult(
+                tool_name=tool_call.name,
+                content=f"Access denied (N5): cannot modify {n5_reason}.",
+                success=False,
+                metadata={
+                    "security_block": True,
+                    "never_list": "N5",
+                    "blocked_reason": n5_reason,
+                },
+            )
 
         # RBAC capability check.  A built-in's canonical requirements are a
         # security floor: a missing (or accidentally weakened) ToolSpec must

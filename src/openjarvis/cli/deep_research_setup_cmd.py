@@ -295,6 +295,9 @@ def _launch_chat(store: KnowledgeStore, console: Console) -> None:
     config = load_config()
     bus = EventBus(record_history=False)
     security = setup_security(config, OllamaEngine(), bus)
+    from openjarvis.security.capabilities import lock_capability_policy
+
+    lock_capability_policy(security.capability_policy)
     engine = security.engine
     if not engine.health():
         console.print(
