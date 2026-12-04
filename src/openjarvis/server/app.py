@@ -487,6 +487,14 @@ def create_app(
     # (agent_manager_routes.py). Previously never passed here at all, so
     # every managed agent reached over the network ran with no RBAC gate,
     # no rate limiting, and no audit trail regardless of config.
+    if audit_logger is not None:
+        from openjarvis.security.boundary import register_runtime_audit_logger
+
+        register_runtime_audit_logger(audit_logger)
+        for _eng in (engine, getattr(engine, "_engine", None)):
+            if _eng is not None and hasattr(_eng, "set_audit_logger"):
+                _eng.set_audit_logger(audit_logger)
+
     app.state.capability_policy = capability_policy
     app.state.rate_limiter = rate_limiter
     app.state.audit_logger = audit_logger

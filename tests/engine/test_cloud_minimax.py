@@ -20,6 +20,8 @@ from openjarvis.engine.cloud import (
 from openjarvis.intelligence.model_catalog import BUILTIN_MODELS
 from tests.engine.conftest import CLOUD_KEY_ENV_VARS
 
+pytestmark = pytest.mark.usefixtures("cloud_safe_synthetic_prompts")
+
 
 def _make_cloud_engine(monkeypatch: pytest.MonkeyPatch) -> CloudEngine:
     """Create a CloudEngine with all API keys cleared."""

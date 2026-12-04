@@ -34,6 +34,8 @@ from openjarvis.intelligence.model_catalog import BUILTIN_MODELS
 from openjarvis.server import cloud_router
 from tests.engine.conftest import CLOUD_KEY_ENV_VARS
 
+pytestmark = pytest.mark.usefixtures("cloud_safe_synthetic_prompts")
+
 _ALL_CLOUD_KEYS = CLOUD_KEY_ENV_VARS
 
 _DEFAULT_MODEL = "atlascloud/openai/gpt-4.1-mini"

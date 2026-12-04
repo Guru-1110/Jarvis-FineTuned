@@ -126,6 +126,13 @@ def setup_security(
     except Exception as exc:
         logger.debug("Failed to set up audit logger: %s", exc)
 
+    if audit is not None:
+        from openjarvis.security.boundary import register_runtime_audit_logger
+
+        register_runtime_audit_logger(audit)
+        if hasattr(engine, "set_audit_logger"):
+            engine.set_audit_logger(audit)
+
     # Kill switch (process-wide singleton, binds runtime audit & bus)
     kill_switch = None
     try:

@@ -375,9 +375,22 @@ async def stream_cloud(
     messages: Sequence[Message],
     temperature: float = 0.7,
     max_tokens: int = 1024,
+    *,
+    audit_logger: Any = None,
+    bus: Any = None,
 ) -> AsyncIterator[str]:
     """Stream tokens from a cloud provider for the given model."""
+    from openjarvis.security.boundary import enforce_cloud_egress
+
     provider = get_provider(model)
+    enforce_cloud_egress(
+        messages,
+        model=model,
+        destination=f"cloud_router:{provider}",
+        is_cloud_target=True,
+        audit_logger=audit_logger,
+        bus=bus,
+    )
 
     if provider == "openai":
         async for token in _stream_openai(model, messages, temperature, max_tokens):

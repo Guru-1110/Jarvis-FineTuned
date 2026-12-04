@@ -9,12 +9,9 @@ from openjarvis.core.events import EventBus, EventType
 from openjarvis.core.types import Message
 from openjarvis.engine._stubs import InferenceEngine, StreamChunk
 from openjarvis.security._stubs import BaseScanner
+from openjarvis.security.boundary import SecurityBlockError, enforce_cloud_egress
 from openjarvis.security.scanner import PIIScanner, SecretScanner
 from openjarvis.security.types import RedactionMode, ScanResult
-
-
-class SecurityBlockError(Exception):
-    """Raised when mode is BLOCK and security findings are detected."""
 
 
 class GuardrailsEngine(InferenceEngine):
@@ -47,6 +44,7 @@ class GuardrailsEngine(InferenceEngine):
         mode: RedactionMode = RedactionMode.WARN,
         scan_input: bool = True,
         scan_output: bool = True,
+        audit_logger: Optional[Any] = None,
         bus: Optional[EventBus] = None,
     ) -> None:
         self._engine = engine
@@ -61,7 +59,12 @@ class GuardrailsEngine(InferenceEngine):
         self._mode = mode
         self._scan_input = scan_input
         self._scan_output = scan_output
+        self._audit_logger = audit_logger
         self._bus = bus
+
+    def set_audit_logger(self, audit_logger: Optional[Any]) -> None:
+        """Bind an F11 AuditLogger for boundary enforcement auditing."""
+        self._audit_logger = audit_logger
 
     # -- properties ----------------------------------------------------------
 
@@ -162,8 +165,21 @@ class GuardrailsEngine(InferenceEngine):
             f"{len(result.findings)} finding(s) detected"
         )
 
-    def _prepare_messages(self, messages: Sequence[Message]) -> Sequence[Message]:
-        """Apply input policy without mutating the caller's messages."""
+    def _prepare_messages(
+        self,
+        messages: Sequence[Message],
+        *,
+        model: str = "",
+    ) -> Sequence[Message]:
+        """Enforce N6 cloud boundary and apply input policy."""
+        enforce_cloud_egress(
+            messages,
+            model=model,
+            engine=self._engine,
+            destination="guardrails",
+            audit_logger=self._audit_logger,
+            bus=self._bus,
+        )
         # Scan input messages
         if self._scan_input:
             processed = list(messages)
@@ -200,7 +216,7 @@ class GuardrailsEngine(InferenceEngine):
         **kwargs: Any,
     ) -> Dict[str, Any]:
         """Scan input, call wrapped engine, scan output."""
-        messages = self._prepare_messages(messages)
+        messages = self._prepare_messages(messages, model=model)
 
         # Call wrapped engine
         response = self._engine.generate(
@@ -233,7 +249,7 @@ class GuardrailsEngine(InferenceEngine):
         **kwargs: Any,
     ) -> AsyncIterator[str]:
         """Scan input before yielding tokens; scan output post-hoc for alerts."""
-        messages = self._prepare_messages(messages)
+        messages = self._prepare_messages(messages, model=model)
         accumulated = []
         async for token in self._engine.stream(
             messages,
@@ -278,7 +294,7 @@ class GuardrailsEngine(InferenceEngine):
         **kwargs: Any,
     ) -> AsyncIterator["StreamChunk"]:
         """Scan input before yielding chunks; scan output post-hoc for alerts."""
-        messages = self._prepare_messages(messages)
+        messages = self._prepare_messages(messages, model=model)
         accumulated: list[str] = []
         async for chunk in self._engine.stream_full(
             messages,

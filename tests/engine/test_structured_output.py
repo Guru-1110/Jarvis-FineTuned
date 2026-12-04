@@ -16,6 +16,8 @@ from openjarvis.engine._stubs import ResponseFormat
 from openjarvis.engine.cloud import CloudEngine
 from openjarvis.engine.ollama import OllamaEngine
 
+pytestmark = pytest.mark.usefixtures("cloud_safe_synthetic_prompts")
+
 # ---------------------------------------------------------------------------
 # ResponseFormat dataclass
 # ---------------------------------------------------------------------------
