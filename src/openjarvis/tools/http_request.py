@@ -6,7 +6,8 @@ import logging
 import os
 import time
 import urllib.parse
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, Optional
 
 import httpx
 
@@ -78,7 +79,19 @@ class HttpRequestTool(BaseTool):
             },
             category="network",
             required_capabilities=["network:fetch"],
+            metadata={"confirmation_policy": "method_aware"},
         )
+
+    def requires_confirmation_for(
+        self, params: Optional[Mapping[str, Any]] = None
+    ) -> bool:
+        """GET stays free; non-GET, unknown, or missing method requires approval."""
+        if not isinstance(params, Mapping):
+            return True
+        raw_method = params.get("method")
+        if not isinstance(raw_method, str) or not raw_method.strip():
+            return True
+        return raw_method.strip().upper() != "GET"
 
     def execute(self, **params: Any) -> ToolResult:
         blocked = self._kill_switch_blocked()
@@ -92,7 +105,8 @@ class HttpRequestTool(BaseTool):
                 success=False,
             )
 
-        method = params.get("method", "GET").upper()
+        raw_method = params.get("method", "GET")
+        method = raw_method.strip().upper() if isinstance(raw_method, str) else ""
         if method not in _ALLOWED_METHODS:
             return ToolResult(
                 tool_name="http_request",

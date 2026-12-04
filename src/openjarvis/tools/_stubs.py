@@ -481,6 +481,12 @@ class BaseTool(ABC):
     def execute(self, **params: Any) -> ToolResult:
         """Execute the tool with the given parameters."""
 
+    def requires_confirmation_for(
+        self, params: Optional[Mapping[str, Any]] = None
+    ) -> bool:
+        """Return whether executing this tool with *params* requires approval."""
+        return bool(self.spec.requires_confirmation)
+
     def _kill_switch_blocked(
         self,
         *,
@@ -1001,6 +1007,42 @@ class ToolExecutor:
         )
 
     @staticmethod
+    def _requires_confirmation(
+        tool: BaseTool, params: Optional[Mapping[str, Any]] = None
+    ) -> bool:
+        """Return True if *tool* with *params* requires bound F10 approval."""
+        spec = tool.spec
+        if spec.requires_confirmation:
+            return True
+        check_fn = getattr(tool, "requires_confirmation_for", None)
+        if callable(check_fn):
+            try:
+                if check_fn(params):
+                    return True
+            except Exception:
+                return True  # Fail closed
+        raw_tool = getattr(tool, "_wrapped", tool)
+        module = type(raw_tool).__module__
+        if not module.startswith("openjarvis."):
+            return False
+        name = getattr(spec, "name", "") or ""
+        if name in {"channel_send", "docker_shell_exec"}:
+            return True
+        if name == "http_request":
+            raw_method = params.get("method") if isinstance(params, Mapping) else None
+            normalized = (
+                raw_method.strip().upper() if isinstance(raw_method, str) else ""
+            )
+            return normalized != "GET"
+        if name == "skill_manage":
+            raw_action = params.get("action") if isinstance(params, Mapping) else None
+            normalized = (
+                raw_action.strip().lower() if isinstance(raw_action, str) else ""
+            )
+            return normalized not in {"list", "load", "create"}
+        return False
+
+    @staticmethod
     def _is_state_changing_tool(tool: BaseTool) -> bool:
         """Return True if *tool* changes state or requires approval (fail-closed audit).
 
@@ -1476,7 +1518,7 @@ class ToolExecutor:
 
         # Confirmation / bound-approval check for sensitive tools
         approval_req: Optional[ApprovalRequest] = None
-        if tool.spec.requires_confirmation:
+        if self._requires_confirmation(tool, params):
             approval_req = self.build_approval_request(
                 tool_call.name, params, tool=tool
             )
