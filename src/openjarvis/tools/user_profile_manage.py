@@ -55,6 +55,14 @@ class UserProfileManageTool(BaseTool):
         action = params.get("action", "read")
         entry = params.get("entry", "")
         new_entry = params.get("new_entry", "")
+        from openjarvis.security.taint import check_direct_memory_write_taint
+
+        if n4_err := check_direct_memory_write_taint(self.spec.name, params):
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content=n4_err,
+            )
         if action == "read":
             return self._read()
         elif action == "add":

@@ -626,6 +626,123 @@ def propagate_taint(
     return input_taint.union(output_taint)
 
 
+# ---------------------------------------------------------------------------
+# N4 minimal: Memory write taint gating & external-source classification
+# ---------------------------------------------------------------------------
+
+_MEMORY_WRITE_TOOLS: frozenset[str] = frozenset(
+    {
+        "memory_store",
+        "memory_index",
+        "kg_add_entity",
+        "kg_add_relation",
+        "memory_manage",
+        "user_profile_manage",
+    }
+)
+
+_EXTERNAL_MEMORY_SOURCES: frozenset[str] = frozenset(
+    {
+        "channel",
+        "email",
+        "gmail",
+        "slack",
+        "discord",
+        "telegram",
+        "whatsapp",
+        "imessage",
+        "irc",
+        "signal",
+        "webhook",
+        "web",
+        "http",
+        "https",
+        "url",
+        "browser",
+        "external",
+        "tainted",
+    }
+)
+
+_PREV_N4_MEM_APPROVED_CTX = globals().get("_N4_MEMORY_WRITE_APPROVED_CTX")
+_N4_MEMORY_WRITE_APPROVED_CTX: contextvars.ContextVar[bool] = (
+    _PREV_N4_MEM_APPROVED_CTX
+    if isinstance(_PREV_N4_MEM_APPROVED_CTX, contextvars.ContextVar)
+    else contextvars.ContextVar("_N4_MEMORY_WRITE_APPROVED_CTX", default=False)
+)
+
+
+def is_external_memory_source(source: str) -> bool:
+    """Return True if *source* identifies an untrusted/external origin."""
+    raw = str(source or "").strip().lower()
+    if not raw:
+        return False
+    if raw in _EXTERNAL_MEMORY_SOURCES:
+        return True
+    return any(
+        raw.startswith((f"{pfx}:", f"{pfx}.", f"{pfx}/"))
+        for pfx in _EXTERNAL_MEMORY_SOURCES
+    )
+
+
+def is_memory_write_tool(tool_name: str, params: Optional[Any] = None) -> bool:
+    """Return True if *tool_name* with *params* mutates long-term memory."""
+    if tool_name in {
+        "memory_store",
+        "memory_index",
+        "kg_add_entity",
+        "kg_add_relation",
+    }:
+        return True
+    if tool_name in {"memory_manage", "user_profile_manage"}:
+        action = ""
+        if hasattr(params, "get"):
+            action = str(params.get("action", "") or "").strip().lower()
+        return action != "read"
+    return False
+
+
+def memory_write_approved_scope() -> Any:
+    """Context manager marking an N4-reviewed memory write as approved."""
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _scope() -> Any:
+        tok = _N4_MEMORY_WRITE_APPROVED_CTX.set(True)
+        try:
+            yield
+        finally:
+            _N4_MEMORY_WRITE_APPROVED_CTX.reset(tok)
+
+    return _scope()
+
+
+def check_direct_memory_write_taint(
+    tool_name: str, params: Optional[Any] = None
+) -> Optional[str]:
+    """Return an N4 denial reason if a direct memory-write runs while tainted."""
+    if _N4_MEMORY_WRITE_APPROVED_CTX.get():
+        return None
+    if not is_memory_write_tool(tool_name, params):
+        return None
+    if hasattr(params, "get") and is_external_memory_source(
+        str(params.get("source", "") or "")
+    ):
+        return (
+            "Access denied (N4): long-term memory write from "
+            "external source requires user review."
+        )
+    active = get_active_run_taint()
+    if active is not None:
+        tainted, _, corrupt = active.status_tuple()
+        if tainted or corrupt:
+            return (
+                "Access denied (N4): long-term memory write from "
+                "external/tainted content requires user review."
+            )
+    return None
+
+
 __all__ = [
     "EXTERNAL_INGESTION_TOOLS",
     "RunTaintState",
@@ -635,12 +752,16 @@ __all__ = [
     "TaintLabel",
     "TaintSet",
     "auto_detect_taint",
+    "check_direct_memory_write_taint",
     "check_taint",
     "declassify",
     "get_active_run_taint",
     "get_registered_run_taint",
+    "is_external_memory_source",
+    "is_memory_write_tool",
     "is_tool_stripped_when_tainted",
     "mark_active_run_tainted",
+    "memory_write_approved_scope",
     "parse_taint_state_payload",
     "propagate_taint",
     "register_run_taint",

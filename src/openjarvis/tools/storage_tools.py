@@ -47,6 +47,14 @@ class MemoryStoreTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        from openjarvis.security.taint import check_direct_memory_write_taint
+
+        if n4_err := check_direct_memory_write_taint("memory_store", params):
+            return ToolResult(
+                tool_name="memory_store",
+                content=n4_err,
+                success=False,
+            )
         if self._backend is None:
             return ToolResult(
                 tool_name="memory_store",
@@ -258,6 +266,14 @@ class MemoryIndexTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        from openjarvis.security.taint import check_direct_memory_write_taint
+
+        if n4_err := check_direct_memory_write_taint("memory_index", params):
+            return ToolResult(
+                tool_name="memory_index",
+                content=n4_err,
+                success=False,
+            )
         if self._backend is None:
             return ToolResult(
                 tool_name="memory_index",

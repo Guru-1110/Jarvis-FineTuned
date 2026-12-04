@@ -541,6 +541,7 @@ def _execute_with_cancel_event(
     function: Callable[..., Any],
     /,
     run_taint: Any = None,
+    memory_write_approved: bool = False,
     **params: Any,
 ) -> Any:
     def _run() -> Any:
@@ -551,15 +552,23 @@ def _execute_with_cancel_event(
         with bind_cancel_event(cancel_event):
             return function(**params)
 
+    def _run_with_mem() -> Any:
+        if not memory_write_approved:
+            return _run()
+        from openjarvis.security.taint import memory_write_approved_scope
+
+        with memory_write_approved_scope():
+            return _run()
+
     from openjarvis.security.capabilities import capability_runtime_scope
 
     with capability_runtime_scope():
         if run_taint is None:
-            return _run()
+            return _run_with_mem()
         from openjarvis.security.taint import run_taint_scope
 
         with run_taint_scope(run_taint):
-            return _run()
+            return _run_with_mem()
 
 
 class ToolExecutor:
@@ -1047,6 +1056,30 @@ class ToolExecutor:
                 raw_action.strip().lower() if isinstance(raw_action, str) else ""
             )
             return normalized not in {"list", "load", "create"}
+        return False
+
+    def _requires_tainted_memory_review(
+        self, tool_name: str, params: Optional[Mapping[str, Any]] = None
+    ) -> bool:
+        """Return True if N4 requires user review before mutating memory."""
+        from openjarvis.security.taint import (
+            is_external_memory_source,
+            is_memory_write_tool,
+        )
+
+        if not is_memory_write_tool(tool_name, params):
+            return False
+        if isinstance(params, Mapping) and is_external_memory_source(
+            str(params.get("source", "") or "")
+        ):
+            return True
+        if self._run_taint is not None:
+            try:
+                tainted, _, corrupt = self._run_taint.status_tuple()
+                if tainted or corrupt:
+                    return True
+            except Exception:
+                return True
         return False
 
     @staticmethod
@@ -1567,9 +1600,10 @@ class ToolExecutor:
                 if isinstance(raw_approval_id_val, str) and raw_approval_id_val.strip():
                     approval_id = raw_approval_id_val.strip()
 
-        # Confirmation / bound-approval check for sensitive tools
+        # Confirmation / bound-approval check for sensitive tools & N4 tainted writes
         approval_req: Optional[ApprovalRequest] = None
-        if self._requires_confirmation(tool, params):
+        tainted_mem_write = self._requires_tainted_memory_review(tool_call.name, params)
+        if self._requires_confirmation(tool, params) or tainted_mem_write:
             approval_req = self.build_approval_request(
                 tool_call.name, params, tool=tool
             )
@@ -1701,8 +1735,17 @@ class ToolExecutor:
                         approval_id=queued_id,
                         action_hash=approval_req.action_hash,
                         outcome="denied",
-                        reason="Requires confirmation; no interactive callback",
-                        error_code="ConfirmationRequired",
+                        reason=(
+                            "N4: long-term memory write from external/tainted "
+                            "content denied without user review"
+                            if tainted_mem_write
+                            else "Requires confirmation; no interactive callback"
+                        ),
+                        error_code=(
+                            "UntrustedMemoryWriteBlocked"
+                            if tainted_mem_write
+                            else "ConfirmationRequired"
+                        ),
                         params=params,
                     )
                     return ToolResult(
@@ -1859,7 +1902,11 @@ class ToolExecutor:
         run_taint_obj = self._run_taint
         future = _TOOL_RUNNER.submit(
             lambda **kw: _execute_with_cancel_event(
-                ks.cancel_event, tool.execute, run_taint=run_taint_obj, **kw
+                ks.cancel_event,
+                tool.execute,
+                run_taint=run_taint_obj,
+                memory_write_approved=tainted_mem_write,
+                **kw,
             ),
             **params,
         )

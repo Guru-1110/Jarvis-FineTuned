@@ -53,6 +53,14 @@ class KGAddEntityTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        from openjarvis.security.taint import check_direct_memory_write_taint
+
+        if n4_err := check_direct_memory_write_taint("kg_add_entity", params):
+            return ToolResult(
+                tool_name="kg_add_entity",
+                content=n4_err,
+                success=False,
+            )
         if not self._backend or not hasattr(
             self._backend,
             "add_entity",
@@ -120,6 +128,14 @@ class KGAddRelationTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        from openjarvis.security.taint import check_direct_memory_write_taint
+
+        if n4_err := check_direct_memory_write_taint("kg_add_relation", params):
+            return ToolResult(
+                tool_name="kg_add_relation",
+                content=n4_err,
+                success=False,
+            )
         if not self._backend or not hasattr(
             self._backend,
             "add_relation",
