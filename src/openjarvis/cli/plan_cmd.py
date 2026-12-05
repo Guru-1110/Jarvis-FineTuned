@@ -22,6 +22,13 @@ def _open_stores() -> tuple[PlannerStore, SchedulerStore]:
     return PlannerStore(), SchedulerStore(sched_db)
 
 
+def _open_dsa_if_present():
+    from openjarvis.learning.dsa_engine import DSAEngine
+
+    dsa_db = DEFAULT_CONFIG_DIR / "dsa.db"
+    return DSAEngine(dsa_db) if dsa_db.exists() else None
+
+
 @click.group()
 def plan() -> None:
     """Weekly free-slot map, today planner, grounded briefing, and evening check-in."""
@@ -91,8 +98,11 @@ def plan_today(plan_date: Optional[str], json_output: bool) -> None:
     """Generate today's duration-fitted daily plan."""
     console = Console()
     p_store, s_store = _open_stores()
+    dsa = _open_dsa_if_present()
     try:
-        daily = p_store.build_daily_plan(plan_date, scheduler_store=s_store)
+        daily = p_store.build_daily_plan(
+            plan_date, scheduler_store=s_store, dsa_engine=dsa
+        )
         if json_output:
             console.print_json(json.dumps(daily.to_dict()))
             return
@@ -115,6 +125,8 @@ def plan_today(plan_date: Optional[str], json_output: bool) -> None:
             )
         console.print(table)
     finally:
+        if dsa is not None:
+            dsa.close()
         p_store.close()
         s_store.close()
 
@@ -126,15 +138,18 @@ def plan_briefing(briefing_date: Optional[str], json_output: bool) -> None:
     """Print the grounded daily briefing (zero fabricated items)."""
     console = Console()
     p_store, s_store = _open_stores()
+    dsa = _open_dsa_if_present()
     try:
         briefing = p_store.build_grounded_briefing(
-            briefing_date, scheduler_store=s_store
+            briefing_date, scheduler_store=s_store, dsa_engine=dsa
         )
         if json_output:
             console.print_json(json.dumps(briefing.to_dict()))
             return
         console.print(briefing.summary_text)
     finally:
+        if dsa is not None:
+            dsa.close()
         p_store.close()
         s_store.close()
 

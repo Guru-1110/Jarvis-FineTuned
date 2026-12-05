@@ -9,6 +9,14 @@ from openjarvis.learning._stubs import (
     RoutingContext,
 )
 from openjarvis.learning.agents.agent_evolver import AgentConfigEvolver
+from openjarvis.learning.dsa_engine import (
+    DEFAULT_PATTERNS,
+    REVISION_INTERVAL_DAYS,
+    DebugDrill,
+    DSAEngine,
+    DSAProblem,
+    Revision,
+)
 from openjarvis.learning.learning_orchestrator import LearningOrchestrator
 from openjarvis.learning.optimize.llm_optimizer import LLMOptimizer
 from openjarvis.learning.optimize.optimizer import OptimizationEngine
@@ -70,6 +78,10 @@ def ensure_registered() -> None:
 __all__ = [
     "AgentConfigEvolver",
     "ComplexityQueryAnalyzer",
+    "DEFAULT_PATTERNS",
+    "DSAEngine",
+    "DSAProblem",
+    "DebugDrill",
     "HAS_TORCH",
     "HeuristicRewardFunction",
     "HeuristicRouter",
@@ -80,6 +92,8 @@ __all__ = [
     "OptimizationEngine",
     "OptimizationStore",
     "QueryAnalyzer",
+    "REVISION_INTERVAL_DAYS",
+    "Revision",
     "RewardFunction",
     "RouterPolicy",
     "RoutingContext",
