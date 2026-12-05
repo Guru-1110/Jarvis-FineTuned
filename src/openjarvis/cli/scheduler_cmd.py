@@ -24,10 +24,18 @@ def _get_store() -> "SchedulerStore":  # noqa: F821
 
 
 def _get_scheduler(store: "SchedulerStore") -> "TaskScheduler":  # noqa: F821
-    """Build a TaskScheduler from a store."""
-    from openjarvis.scheduler.scheduler import TaskScheduler
+    """Build a TaskScheduler configured with quiet hours from user config."""
+    from openjarvis.core.config import load_config
+    from openjarvis.scheduler.scheduler import QuietHoursConfig, TaskScheduler
 
-    return TaskScheduler(store)
+    cfg = getattr(load_config(), "scheduler", None)
+    qh = QuietHoursConfig(
+        enabled=bool(getattr(cfg, "quiet_hours_enabled", True)),
+        start=str(getattr(cfg, "quiet_hours_start", "22:00")),
+        end=str(getattr(cfg, "quiet_hours_end", "07:00")),
+        timezone_name=str(getattr(cfg, "quiet_hours_timezone", "UTC")),
+    )
+    return TaskScheduler(store, quiet_hours=qh)
 
 
 @click.group()
@@ -334,3 +342,130 @@ def scheduler_start(poll_interval: int) -> None:
 
         while True:
             time.sleep(1)
+
+
+@scheduler.command("add-task")
+@click.argument("title")
+@click.option("--deadline", default=None, help="ISO-8601 deadline timestamp.")
+@click.option(
+    "--recurrence", default="", help="daily | weekly | every N days | cron:..."
+)
+@click.option("--source-type", default="user", help="Origin record type.")
+@click.option("--source-id", default="", help="Origin record identifier.")
+@click.option("--minutes", default=30, type=int, help="Estimated duration in minutes.")
+@click.option("--priority", default=2, type=int, help="Priority (1=low..3=high).")
+@click.option("--urgent", is_flag=True, default=False, help="Bypass quiet hours.")
+def scheduler_add_task(
+    title: str,
+    deadline: Optional[str],
+    recurrence: str,
+    source_type: str,
+    source_id: str,
+    minutes: int,
+    priority: int,
+    urgent: bool,
+) -> None:
+    """Create a deadline/recurring todo task with 7d/1d/2h reminders."""
+    console = Console()
+    store = _get_store()
+    try:
+        sched = _get_scheduler(store)
+        item = sched.create_deadline_task(
+            title,
+            deadline_at=deadline,
+            recurrence_spec=recurrence,
+            source_type=source_type,
+            source_id=source_id,
+            estimated_minutes=minutes,
+            priority=priority,
+            urgent=urgent,
+        )
+        console.print(f"[green]Created task {item.id}:[/green] {item.title}")
+        if item.deadline_at:
+            console.print(f"  Deadline: {item.deadline_at}")
+    finally:
+        store.close()
+
+
+@scheduler.command("tasks")
+@click.option("--status", default=None, help="Filter by status.")
+@click.option("--pending-only", is_flag=True, default=False)
+def scheduler_tasks(status: Optional[str], pending_only: bool) -> None:
+    """List deadline/recurring tasks."""
+    console = Console()
+    store = _get_store()
+    try:
+        sched = _get_scheduler(store)
+        items = sched.list_deadline_tasks(status=status, include_done=not pending_only)
+        if not items:
+            console.print("[dim]No deadline tasks found.[/dim]")
+            return
+        table = Table(title="Tasks")
+        table.add_column("ID", style="cyan")
+        table.add_column("Title")
+        table.add_column("Deadline")
+        table.add_column("Recurrence")
+        table.add_column("Status")
+        table.add_column("Source")
+        for t in items:
+            table.add_row(
+                t.id,
+                t.title,
+                t.deadline_at or "-",
+                t.recurrence_spec or "-",
+                t.status,
+                f"{t.source_type}:{t.source_id}" if t.source_id else t.source_type,
+            )
+        console.print(table)
+    finally:
+        store.close()
+
+
+@scheduler.command("complete-task")
+@click.argument("task_id")
+def scheduler_complete_task(task_id: str) -> None:
+    """Complete a task and spawn next recurring occurrence if configured."""
+    console = Console()
+    store = _get_store()
+    try:
+        sched = _get_scheduler(store)
+        done_item, next_item = sched.complete_deadline_task(task_id)
+        console.print(f"[green]Completed {done_item.id}[/green]")
+        if next_item is not None:
+            console.print(
+                f"  Spawned next recurrence {next_item.id} due {next_item.deadline_at}"
+            )
+    except KeyError:
+        console.print(f"[red]Task not found: {task_id}[/red]")
+        raise SystemExit(1)
+    finally:
+        store.close()
+
+
+@scheduler.command("reminders")
+@click.option("--evaluate", is_flag=True, default=False, help="Evaluate due reminders.")
+def scheduler_reminders(evaluate: bool) -> None:
+    """List or evaluate task reminders (respects quiet hours)."""
+    console = Console()
+    store = _get_store()
+    try:
+        sched = _get_scheduler(store)
+        if evaluate:
+            events = sched.evaluate_reminders()
+            console.print(f"Evaluated {len(events)} reminder event(s).")
+            return
+        rems = sched.list_reminders()
+        if not rems:
+            console.print("[dim]No reminders scheduled.[/dim]")
+            return
+        table = Table(title="Task Reminders")
+        table.add_column("ID", style="cyan")
+        table.add_column("Task ID")
+        table.add_column("Offset")
+        table.add_column("Deliver After")
+        table.add_column("Status")
+        for r in rems:
+            table.add_row(r.id, r.task_id, r.offset_label, r.deliver_after, r.status)
+        console.print(table)
+    finally:
+        store.close()
