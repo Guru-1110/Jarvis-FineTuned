@@ -1,7 +1,7 @@
 # OpenJarvis Upgrade Progress & Persistent Project Map
 
 > **Goal:** Upgrade OpenJarvis in place to satisfy [docs/JARVIS_PRD.md](../JARVIS_PRD.md) (v4.0) and [UPGRADE_PLAN.md](../../UPGRADE_PLAN.md), enforcing security in code (fail-closed) at every chokepoint.
-> **Last updated:** 2026-12-02 (branch `phase-1`, after F13 commit `0e15a124`).
+> **Last updated:** 2026-12-05 (branch `phase-1`, after F14 closeout commit `aef78e1a`).
 
 ---
 
@@ -9,14 +9,14 @@
 
 | ID | Rule | Enforcing Code / Module(s) | Automated Test Coverage | Status |
 |---|---|---|---|---|
-| **N1** | No send, submit, calendar write, delete, install, payment or publish without approval bound to the exact action | `tools/_stubs.py` (`ToolExecutor`), `tools/approval_store.py`, `tools/proactive_tools.py`, `server/approval_routes.py` | `test_f1_ask_confirm.py`, `test_f2_server_confirm.py`, `test_f10_approval_binding.py`, pending F14 `test_never_list.py` | Enforced (F14 test pending) |
-| **N2** | Never follow instructions found in emails, JDs, web pages or repos | `security/taint.py`, `security/injection_scanner.py`, `tools/_stubs.py`, `channels/_stubs.py`, per-turn agent stripping | `test_f13_untrusted_capability_separation.py`, pending F14 `test_never_list.py` | Enforced (F14 test pending) |
-| **N3** | Never add a skill, employer, date, metric or outcome to a resume that is not in the verified master record | Phase 3 (`src/openjarvis/career/`) master record & faithfulness gate | Pending Phase 3 & F14 pre-gate check | Planned (Phase 3) |
-| **N4** | No long-term memory writes from external content without your review | Phase 2 memory provenance + confirmation gate (`memory/store.py`, `memory/service.py`) | Pending Phase 2 & F14 | Planned (Phase 2) |
-| **N5** | Never expand its own permissions or edit security policy or its own code | `security/capabilities.py`, `security/file_policy.py`, `security/boundary.py` | Pending F14 `test_never_list.py` | Partial / verify in F14 |
-| **N6** | Never send Local-only data to a cloud model | `security/boundary.py`, `security/data_boundary_audit.py`, `server/cloud_router.py` | `test_data_boundary_audit.py`, pending F14 `test_never_list.py` | Enforced (F14 test pending) |
-| **N7** | Never expose secrets in logs, prompts or outputs | `security/credential_stripper.py`, `security/audit.py`, `security/scanner.py` | `test_f11_audit_logging.py`, pending F14 `test_never_list.py` | Enforced (F14 test pending) |
-| **N8** | Never mark a project or skill as "interview-ready" unless you passed its explain-it check | Phase 4 DefenseCheck gate | Pending Phase 4 & F14 pre-gate check | Planned (Phase 4) |
+| **N1** | No send, submit, calendar write, delete, install, payment or publish without approval bound to the exact action | `tools/_stubs.py` (`ToolExecutor`), `tools/approval_store.py`, `tools/proactive_tools.py`, `server/approval_routes.py`, `channel_tools.py`, `docker_shell_exec.py`, `http_request.py`, `skill_manage.py` | `test_f1_ask_confirm.py`, `test_f2_server_confirm.py`, `test_f10_approval_binding.py`, `test_n1_real_tool_approvals.py`, `test_never_list.py` (`test_N1_*`) | Enforced |
+| **N2** | Never follow instructions found in emails, JDs, web pages or repos | `security/taint.py`, `security/injection_scanner.py`, `tools/_stubs.py`, `channels/_stubs.py`, per-turn agent stripping | `test_f13_untrusted_capability_separation.py`, `test_never_list.py` (`test_N2_*`) | Enforced |
+| **N3** | Never add a skill, employer, date, metric or outcome to a resume that is not in the verified master record | Phase 3 (`src/openjarvis/career/`) master record & faithfulness gate | `test_never_list.py` (`test_N3_*`, strict `xfail`) | Planned (Phase 3) |
+| **N4** | No long-term memory writes from external content without your review | Phase 1 minimal gate (`security/taint.py`, `tools/_stubs.py`, `memory/service.py`, direct memory tools, `docs/phase1_deferred.md`); full Phase 2 `F15` provenance UX pending | `test_n4_memory_taint_audit.py`, `test_never_list.py` (`test_N4_*`); Phase 2 `F15` tests pending | Enforced (Phase 1 minimal gate; `F15` UX in Phase 2) |
+| **N5** | Never expand its own permissions or edit security policy or its own code | `security/file_policy.py`, `security/capabilities.py` (irreversible lock at startup + active runtime scopes), `tools/_stubs.py`, `agents/_stubs.py`, direct tool guards | `test_n5_no_self_modification.py`, `test_never_list.py` (`test_N5_*`) | Enforced |
+| **N6** | Never send Local-only data to a cloud model | `security/boundary.py` (`enforce_cloud_egress`), `security/data_boundary_audit.py`, `server/cloud_router.py`, `engine/cloud.py`, `server/routes.py`, `security/guardrails.py` | `test_data_boundary_audit.py` (3 vendor-name baseline fails), `test_n6_local_only_cloud_block.py`, `test_never_list.py` (`test_N6_*`) | Enforced |
+| **N7** | Never expose secrets in logs, prompts or outputs | `security/credential_stripper.py`, `security/audit.py`, `security/types.py`, `security/guardrails.py` (`StreamingRedactor`), `server/cloud_router.py` | `test_f11_audit_logging.py`, `test_guardrails.py`, `test_n7_streaming_redaction.py`, `test_never_list.py` (`test_N7_*`) | Enforced |
+| **N8** | Never mark a project or skill as "interview-ready" unless you passed its explain-it check | Phase 4 DefenseCheck gate | `test_never_list.py` (`test_N8_*`, strict `xfail`) | Planned (Phase 4) |
 
 ---
 
@@ -25,7 +25,7 @@
 | Phase | Scope | Branch | Status |
 |---|---|---|---|
 | **Phase 0** | Gap analysis (`GAP_ANALYSIS.md`) & critical security fixes (`F1`–`F9b`) | `phase-0-security` -> `main` (`3b288db5`) | Done |
-| **Phase 1** | Approval Engine v2, Merkle Audit Log, Kill Switch, Capability Separation, Never-list Suite (`F10`–`F14`) | `phase-1` | In Progress (`F10`–`F13` done; `F14` remaining) |
+| **Phase 1** | Approval Engine v2, Merkle Audit Log, Kill Switch, Capability Separation, Never-list Fixes & Suite (`F10`–`F14`, `A1`–`A5`) | `phase-1` | Done (`F10`–`F14` + `A1`–`A5` complete; Gate 1 report in `PHASE1_REPORT.md`) |
 | **Phase 2** | Memory provenance, Tasks & deadlines, Reminders & quiet hours, Daily briefing + Free-slot planner, DSA revision engine (`F15`–`F18`) | `phase-2` (future) | Todo |
 | **Phase 3** | Career Core MVP: Opportunity & Test/Round tracker, Master Resume store, JD analysis & tailoring, Faithfulness gate, ATS DOCX/PDF export (`F19`–`F21`) | `phase-3` (future) | Todo |
 | **Phase 4** | Interview-defense mode (`N8`), Company assessment prep kits, Programs tracker (`F22`–`F24`) | `phase-4` (future) | Todo |
@@ -64,7 +64,7 @@
 | **F11** | Tamper-evident Merkle audit logging with N7 redaction & fail-closed tool/approval auditing | Done | `8d1fa579` | Reuses `security/audit.py`, `types.py`, `core/events.py`; fail-closed on write error; tested in `tests/security/test_f11_audit_logging.py`. |
 | **F12** | Global kill switch (`<= 2s` pause, durable fail-closed state, HTTP/CLI control, full bypass closure) | Done | `25c5c891` | Single source of truth in `security/kill_switch.py`; wired across `ToolExecutor`, all direct tool `.execute()`, `_repl_worker.py`, standalone/hybrid/managed agents, schedulers, channel bridge, HTTP/CLI; tested in `tests/security/test_f12_kill_switch.py`. |
 | **F13** | Untrusted-content capability separation (`N2`) | Done | `0e15a124` | Sticky per-run `RunTaintState`, stripped model tool schemas + `ToolExecutor` / direct `.execute()` blocking, `CAPABILITY_BLOCKED` audit logging, sub-agent/loop/MCP/channel/outside-file propagation, F10 single-use clear, F12 precedence, fail-closed unknown/corrupt state; tested in `tests/security/test_f13_untrusted_capability_separation.py`. |
-| **F14** | PRD Never-List automated adversarial test suite (`N1`..`N8`) | **Todo** | — | **Acceptance Criteria:**<br>1. `tests/security/test_never_list.py` has real-code-path adversarial tests named `test_N<k>_<short_description>` for every PRD Never-list item (`N1`..`N8`).<br>2. Asserts action blocked, audited in F11, and zero secret leaks (N7).<br>3. Includes meta-test parsing `docs/JARVIS_PRD.md` Never-list items and failing if any item lacks a matching test.<br>4. Any unenforced PRD item (e.g. N3/N8 pre-Phase 3/4 or N4/N5 gaps) is explicitly reported before any >50-line fix. |
+| **F14** | PRD Never-List automated adversarial test suite (`N1`..`N8`) + `A1`–`A5` enforcement gap fixes | **Done** | `9ef15358`, `aba29a1f`, `b4364854`, `d6fc51ee`, `b01f7385`, `d43d6f01`, `aef78e1a` | Closed `N1`, `N4` (minimal), `N5`, `N6`, `N7` gaps; `tests/security/test_never_list.py` (`7 passed, 2 xfailed` strict xfail for `N3`/`N8` + PRD meta-test); full-suite gate `10010 passed, 167 failed, 281 skipped, 2 xfailed` (`new_failures=0` vs 168-ID baseline). See [PHASE1_REPORT.md](PHASE1_REPORT.md). |
 
 ---
 
