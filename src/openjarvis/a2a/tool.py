@@ -19,6 +19,7 @@ class A2AAgentTool(BaseTool):
     """
 
     tool_id: str
+    is_local = False
 
     def __init__(self, client: A2AClient, *, name: str = "") -> None:
         self._client = client
@@ -55,6 +56,9 @@ class A2AAgentTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         input_text = params.get("input", "")
         if not input_text:
             return ToolResult(
@@ -68,7 +72,12 @@ class A2AAgentTool(BaseTool):
                 tool_name=self._name,
                 content=task.output_text,
                 success=task.state in ("completed", "working"),
-                metadata={"task_id": task.task_id, "state": str(task.state)},
+                metadata={
+                    "task_id": task.task_id,
+                    "state": str(task.state),
+                    "_external": True,
+                    "_taint_source": f"a2a:{self._name}",
+                },
             )
         except Exception as exc:
             return ToolResult(

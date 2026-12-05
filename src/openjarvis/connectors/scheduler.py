@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from openjarvis.connectors._stubs import BaseConnector
 from openjarvis.connectors.sync_engine import SyncEngine
@@ -44,12 +44,26 @@ class SyncScheduler:
         Defaults to ``3600`` (one hour).
     """
 
-    def __init__(self, sync_engine: SyncEngine, interval_seconds: int = 3600) -> None:
+    def __init__(
+        self,
+        sync_engine: SyncEngine,
+        interval_seconds: int = 3600,
+        *,
+        kill_switch: Optional[Any] = None,
+    ) -> None:
         self._engine = sync_engine
         self._interval = interval_seconds
+        self._kill_switch = kill_switch
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._connectors: List[BaseConnector] = []
+
+    def _effective_kill_switch(self) -> Any:
+        if self._kill_switch is not None:
+            return self._kill_switch
+        from openjarvis.security.kill_switch import get_kill_switch
+
+        return get_kill_switch()
 
     # ------------------------------------------------------------------
     # Public API
@@ -111,7 +125,12 @@ class SyncScheduler:
             Only connectors that are currently connected are included.
         """
         results: Dict[str, int] = {}
+        ks = self._effective_kill_switch()
+        if ks.is_engaged():
+            return results
         for conn in self._connectors:
+            if ks.is_engaged():
+                break
             if conn.is_connected():
                 try:
                     count = self._engine.sync(conn)
@@ -128,8 +147,13 @@ class SyncScheduler:
 
     def _loop(self) -> None:
         """Background thread body: wait *interval* seconds then sync."""
+        ks = self._effective_kill_switch()
         while not self._stop.wait(timeout=self._interval):
+            if ks.is_engaged():
+                continue
             for conn in self._connectors:
+                if ks.is_engaged():
+                    break
                 if conn.is_connected():
                     try:
                         count = self._engine.sync(conn)

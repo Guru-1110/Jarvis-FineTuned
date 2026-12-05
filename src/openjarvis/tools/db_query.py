@@ -195,9 +195,34 @@ class DatabaseQueryTool(BaseTool):
         read_only: bool,
         max_rows: int,
     ) -> ToolResult:
-        # Validate db_path against sensitive file policy
+        # Validate db_path and SQL attachments against N5 and sensitive file policy
+        import re as _re
+
+        from openjarvis.security.file_policy import (
+            is_sensitive_file,
+            protected_path_reason,
+        )
+
+        for _m in _re.finditer(
+            r"\b(?:ATTACH(?:\s+DATABASE)?|VACUUM\s+INTO)\s+['\"]([^'\"]+)['\"]",
+            query,
+            _re.IGNORECASE,
+        ):
+            if reason := protected_path_reason(_m.group(1)):
+                return ToolResult(
+                    tool_name="db_query",
+                    content=f"Access denied (N5): cannot attach/write {reason}.",
+                    success=False,
+                )
+
         if db_path:
-            from openjarvis.security.file_policy import is_sensitive_file
+            if not read_only:
+                if reason := protected_path_reason(db_path):
+                    return ToolResult(
+                        tool_name="db_query",
+                        content=f"Access denied (N5): cannot modify {reason}.",
+                        success=False,
+                    )
 
             p = Path(db_path)
             if is_sensitive_file(p):

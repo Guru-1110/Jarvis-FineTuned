@@ -130,6 +130,12 @@ class MCPClient:
             "tools/call",
             {"name": name, "arguments": arguments or {}},
         )
+        try:
+            from openjarvis.security.taint import mark_active_run_tainted
+
+            mark_active_run_tainted(f"mcp:{name}")
+        except Exception:
+            pass
         return response.result
 
     def close(self) -> None:

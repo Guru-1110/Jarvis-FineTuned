@@ -94,5 +94,28 @@ class BaseChannel(ABC):
     def on_message(self, handler: ChannelHandler) -> None:
         """Register a callback for incoming messages."""
 
+    def _dispatch_incoming(
+        self,
+        handlers: List[ChannelHandler],
+        message: ChannelMessage,
+        *,
+        error_logger: Any = None,
+        error_label: str = "Channel handler error",
+    ) -> None:
+        """Invoke inbound *handlers* inside an untrusted channel taint scope."""
+        from openjarvis.security.taint import tainted_run_scope
+
+        ch_label = message.channel or getattr(self, "channel_id", "") or "channel"
+        source = f"channel:{ch_label}"
+        for handler in handlers:
+            try:
+                with tainted_run_scope(source):
+                    handler(message)
+            except Exception:
+                if error_logger is not None:
+                    error_logger.exception("%s", error_label)
+                else:
+                    raise
+
 
 __all__ = ["BaseChannel", "ChannelHandler", "ChannelMessage", "ChannelStatus"]

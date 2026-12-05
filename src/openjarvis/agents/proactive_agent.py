@@ -395,6 +395,10 @@ class ProactiveAgent(ToolUsingAgent):
     ) -> AgentResult:
         self._emit_turn_start(input or "proactive_run")
 
+        paused = self._check_kill_switch_pause(turns=0, context=context)
+        if paused is not None:
+            return paused
+
         store = self._store()
         store.expire_stale()
 
@@ -422,6 +426,11 @@ class ProactiveAgent(ToolUsingAgent):
             )
 
         # --- Step 2: Ask LLM to classify items and propose actions ---
+        paused = self._check_kill_switch_pause(
+            turns=1, tool_results=[collect_result], context=context
+        )
+        if paused is not None:
+            return paused
         messages = [
             Message(role=Role.SYSTEM, content=self._build_system_prompt()),
             Message(
@@ -495,6 +504,11 @@ class ProactiveAgent(ToolUsingAgent):
                 pending_actions.append(action)
 
         # --- Step 4: Execute all auto-approved actions ---
+        paused = self._check_kill_switch_pause(
+            turns=1, tool_results=[collect_result], context=context
+        )
+        if paused is not None:
+            return paused
         executed_results: List[Dict[str, Any]] = []
         if auto_approve_ids:
             exec_call = ToolCall(

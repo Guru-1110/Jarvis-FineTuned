@@ -182,8 +182,10 @@ class SystemBuilder:
                     pass
 
         from openjarvis.security import setup_security
+        from openjarvis.security.capabilities import lock_capability_policy
 
         sec = setup_security(config, engine, bus)
+        lock_capability_policy(sec.capability_policy)
         engine = sec.engine
         agent_name = self._agent_name or config.agent.default_agent
 

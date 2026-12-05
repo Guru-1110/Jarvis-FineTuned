@@ -10,7 +10,7 @@ from typing import Any
 from openjarvis._rust_bridge import get_rust_module
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
-from openjarvis.tools._stubs import BaseTool, ToolSpec
+from openjarvis.tools._stubs import BaseTool, ToolSpec, kill_switch_blocked_result
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +53,10 @@ def _run_git(
     """
     tool_name = args[1] if len(args) > 1 else "git"
     tool_name = f"git_{tool_name}"
+
+    blocked = kill_switch_blocked_result(tool_name)
+    if blocked is not None:
+        return blocked
 
     err = _check_git()
     if err:
@@ -138,6 +142,9 @@ class GitStatusTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         repo_path = params.get("repo_path", ".")
         try:
             _rust = get_rust_module()
@@ -208,6 +215,9 @@ class GitDiffTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         repo_path = params.get("repo_path", ".")
         staged = params.get("staged", False)
         file_path = params.get("path")
@@ -290,6 +300,9 @@ class GitCommitTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         message = params.get("message", "")
         if not message:
             return ToolResult(
@@ -300,6 +313,23 @@ class GitCommitTool(BaseTool):
 
         repo_path = params.get("repo_path", ".")
         files = params.get("files")
+
+        from openjarvis.security.file_policy import protected_path_reason
+
+        if reason := protected_path_reason(repo_path):
+            return ToolResult(
+                tool_name="git_commit",
+                content=f"Access denied (N5): cannot commit inside {reason}.",
+                success=False,
+            )
+        if files:
+            for item in [f.strip() for f in files.split(",") if f.strip()]:
+                if reason := protected_path_reason(item, working_dir=repo_path):
+                    return ToolResult(
+                        tool_name="git_commit",
+                        content=f"Access denied (N5): cannot stage/commit {reason}.",
+                        success=False,
+                    )
 
         # Stage files if specified
         if files:
@@ -373,6 +403,9 @@ class GitLogTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         repo_path = params.get("repo_path", ".")
         count = params.get("count", 10)
         oneline = params.get("oneline", True)

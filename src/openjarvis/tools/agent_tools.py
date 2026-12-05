@@ -80,6 +80,9 @@ class AgentSpawnTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         agent_type = params.get("agent_type", "")
         if not agent_type:
             return ToolResult(
@@ -98,6 +101,18 @@ class AgentSpawnTool(BaseTool):
             "status": "running",
             "created_at": time.time(),
         }
+        try:
+            from openjarvis.security.taint import get_active_run_taint
+
+            active_taint = get_active_run_taint()
+            if active_taint is not None:
+                is_tainted, srcs, _ = active_taint.status_tuple()
+                if is_tainted:
+                    entry["tainted"] = True
+                    entry["taint_sources"] = list(srcs)
+                    entry["parent_run_id"] = active_taint.run_id
+        except Exception:
+            pass
         if tools:
             entry["tools"] = tools
         if query:
@@ -110,6 +125,9 @@ class AgentSpawnTool(BaseTool):
             "agent_type": agent_type,
             "status": "running",
         }
+        if entry.get("tainted"):
+            result_data["tainted"] = True
+            result_data["taint_sources"] = list(entry.get("taint_sources", ()))
         if query:
             result_data["initial_query"] = query
 
@@ -155,6 +173,9 @@ class AgentSendTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         agent_id = params.get("agent_id", "")
         message = params.get("message", "")
 
@@ -179,7 +200,26 @@ class AgentSendTool(BaseTool):
                 success=False,
             )
 
-        # Publish event if event bus is available
+        # Publish event if event bus is available (propagate taint bidirectionally)
+        target_entry = _SPAWNED_AGENTS.get(agent_id, {})
+        try:
+            from openjarvis.security.taint import get_active_run_taint
+
+            active_taint = get_active_run_taint()
+            if active_taint is not None:
+                is_tainted, srcs, _ = active_taint.status_tuple()
+                if is_tainted:
+                    target_entry["tainted"] = True
+                    existing = list(target_entry.get("taint_sources", ()))
+                    for s in srcs:
+                        if s not in existing:
+                            existing.append(s)
+                    target_entry["taint_sources"] = existing
+                elif target_entry.get("tainted"):
+                    for s in target_entry.get("taint_sources") or [f"agent:{agent_id}"]:
+                        active_taint.mark_tainted(s)
+        except Exception:
+            pass
         try:
             from openjarvis.core.events import EventType, get_event_bus
 
@@ -189,6 +229,7 @@ class AgentSendTool(BaseTool):
                 {
                     "agent_id": agent_id,
                     "message": message,
+                    "tainted": bool(target_entry.get("tainted", False)),
                 },
             )
         except Exception as exc:
@@ -291,6 +332,9 @@ class AgentKillTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         agent_id = params.get("agent_id", "")
 
         if not agent_id:

@@ -229,8 +229,10 @@ def chat(
     # configured engine guardrails, RBAC, rate limiting, and audit bus as ask,
     # serve, and the SDK before constructing any agent.
     from openjarvis.security import setup_security
+    from openjarvis.security.capabilities import lock_capability_policy
 
     security = setup_security(config, engine, bus)
+    lock_capability_policy(security.capability_policy)
     engine = security.engine
 
     # Resolve agent (optional)

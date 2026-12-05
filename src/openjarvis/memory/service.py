@@ -50,15 +50,21 @@ class MemoryService:
         event_bus: EventBus | None = None,
         scanner: Any = None,
         max_queue: int = 256,
+        audit_logger: Any = None,
     ) -> None:
         self._store = store
         self._extractor = extractor
         self._event_bus = event_bus
         self._scanner = scanner
+        self._audit_logger = audit_logger
         self._subscribed = False
         self._queue: "queue.Queue[Any]" = queue.Queue(maxsize=max(1, max_queue))
         self._thread: Optional[threading.Thread] = None
         self._running = threading.Event()
+
+    def set_audit_logger(self, audit_logger: Any) -> None:
+        """Bind an F11 AuditLogger for memory provenance/taint auditing."""
+        self._audit_logger = audit_logger
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -98,7 +104,14 @@ class MemoryService:
 
     # -- submission ---------------------------------------------------------
 
-    def submit(self, user_text: str, assistant_text: str = "") -> bool:
+    def submit(
+        self,
+        user_text: str,
+        assistant_text: str = "",
+        *,
+        source: str = "",
+        tainted: Optional[bool] = None,
+    ) -> bool:
         """Queue an exchange for extraction. Non-blocking; never raises.
 
         Returns True if the job was enqueued, False if the service is not
@@ -109,8 +122,19 @@ class MemoryService:
             return False
         if not user_text or not user_text.strip():
             return False
+        from openjarvis.security.taint import (
+            get_active_run_taint,
+            is_external_memory_source,
+        )
+
+        is_tainted = bool(tainted) or is_external_memory_source(source)
+        if not is_tainted:
+            active = get_active_run_taint()
+            if active is not None:
+                t, _, c = active.status_tuple()
+                is_tainted = t or c
         try:
-            self._queue.put_nowait((user_text, assistant_text))
+            self._queue.put_nowait((user_text, assistant_text, source, is_tainted))
             return True
         except queue.Full:
             logger.debug("Memory service queue full; dropping exchange")
@@ -142,6 +166,8 @@ class MemoryService:
         self.submit(
             str(data.get("user_text", "") or ""),
             str(data.get("assistant_text", "") or ""),
+            source=str(data.get("source", "") or ""),
+            tainted=bool(data.get("tainted", False)),
         )
 
     # -- worker -------------------------------------------------------------
@@ -209,8 +235,55 @@ class MemoryService:
         name = str(getattr(level, "value", level) or "").strip().lower()
         return name in _BLOCKING_THREAT_LEVELS
 
+    def _emit_n4_quarantine_audit(self, *, source: str, count: int) -> None:
+        from openjarvis.security.boundary import _resolve_audit_logger
+
+        audit = _resolve_audit_logger(self._audit_logger)
+        ev = None
+        persisted = False
+        try:
+            from openjarvis.security.types import AuditEvent, AuditEventType
+
+            ev = AuditEvent(
+                event_type=AuditEventType.TOOL_CALL_DENIED,
+                tool_name="memory_service",
+                action_type="memory_write_quarantined",
+                target=source or "external",
+                risk_tier="medium",
+                outcome="quarantined",
+                reason=(
+                    "N4: external/tainted memory facts quarantined pending user review"
+                ),
+                error_code="UntrustedMemoryQuarantined",
+                params_summary={
+                    "never_list": "N4",
+                    "source": source or "tainted_run",
+                    "fact_count": count,
+                },
+            )
+            if audit is not None:
+                audit.log_audit(ev)
+                persisted = True
+        except Exception as exc:
+            logger.debug("Audit write failed on N4 quarantine: %s", exc)
+        if (
+            ev is not None
+            and self._event_bus is not None
+            and hasattr(self._event_bus, "publish_audit_event")
+        ):
+            try:
+                self._event_bus.publish_audit_event(
+                    {**ev.to_dict(), "_audit_persisted": persisted}
+                )
+            except Exception:
+                pass
+
     def _process(self, job: Any) -> None:
-        user_text, assistant_text = job
+        if len(job) == 4:
+            user_text, assistant_text, source, is_tainted = job
+        else:
+            user_text, assistant_text = job
+            source, is_tainted = "", False
         # Scan BEFORE extraction so an overt injection attempt never reaches the
         # extraction model or the store at all.
         if self._blocks_exchange(self._scan(f"{user_text}\n{assistant_text}")):
@@ -220,6 +293,21 @@ class MemoryService:
             return
         facts = self._extractor.extract(user_text, assistant_text)
         if not facts:
+            return
+        if is_tainted:
+            # N4: external/tainted content never writes auto-recallable long-term
+            # memory without explicit Phase 2 user review; quarantine + audit.
+            stored = self._store.add_many_with_trust(
+                list(facts),
+                source=source or "external",
+                trust=TRUST_UNTRUSTED,
+            )
+            self._emit_n4_quarantine_audit(source=source, count=len(facts))
+            logger.info(
+                "Memory N4: quarantined %d extracted fact(s) from %s",
+                stored,
+                source or "tainted_run",
+            )
             return
         # Provenance is per fact, not per exchange: a fact whose own text trips
         # the scanner is quarantined (stored for audit, filtered out of every

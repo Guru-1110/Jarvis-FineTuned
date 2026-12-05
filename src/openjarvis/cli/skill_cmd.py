@@ -174,6 +174,9 @@ def run(skill_name: str, arg: tuple):
             k, v = a.split("=", 1)
             context[k.strip()] = v.strip()
     sec = setup_security(cfg, None, bus)
+    from openjarvis.security.capabilities import lock_capability_policy
+
+    lock_capability_policy(sec.capability_policy)
     try:
         tools = _build_tools(names, cfg, None, "")
         mgr.set_tool_executor(

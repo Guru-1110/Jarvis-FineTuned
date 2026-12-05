@@ -126,6 +126,9 @@ class MorningDigestAgent(ToolUsingAgent):
         context: Optional[AgentContext] = None,
         **kwargs: Any,
     ) -> AgentResult:
+        paused = self._check_kill_switch_pause(turns=0, context=context)
+        if paused is not None:
+            return paused
         self._emit_turn_start(input)
 
         # Step 1: Collect data from connectors
@@ -137,6 +140,11 @@ class MorningDigestAgent(ToolUsingAgent):
         )
         collect_result = self._executor.execute(collect_call)
         collected_data = collect_result.content
+        paused = self._check_kill_switch_pause(
+            turns=1, tool_results=[collect_result], context=context
+        )
+        if paused is not None:
+            return paused
 
         # Step 2: Synthesize narrative via LLM
         system_prompt = self._build_system_prompt()
@@ -187,6 +195,11 @@ class MorningDigestAgent(ToolUsingAgent):
             pass  # Evaluator failure shouldn't block digest delivery
 
         # Step 3: Generate audio via TTS
+        paused = self._check_kill_switch_pause(
+            turns=2, tool_results=[collect_result], context=context
+        )
+        if paused is not None:
+            return paused
         # Strip any markdown that slipped through (##, *, -, etc.)
         import re
 

@@ -427,7 +427,27 @@ class CloudEngine(InferenceEngine):
         self._codex_client: Any = None
         # Gemini thought_signatures: tool_call_id -> signature bytes
         self._thought_sigs: Dict[str, bytes] = {}
+        self._audit_logger: Any = None
+        self._bus: Any = None
         self._init_clients()
+
+    def _enforce_egress(
+        self,
+        messages: Sequence[Message],
+        *,
+        model: str,
+    ) -> None:
+        from openjarvis.security.boundary import enforce_cloud_egress
+
+        enforce_cloud_egress(
+            messages,
+            model=model,
+            engine=self,
+            destination="cloud_engine",
+            is_cloud_target=True,
+            audit_logger=getattr(self, "_audit_logger", None),
+            bus=getattr(self, "_bus", None),
+        )
 
     def _init_clients(self) -> None:
         if os.environ.get("OPENAI_API_KEY"):
@@ -1279,6 +1299,7 @@ class CloudEngine(InferenceEngine):
         max_tokens: int = 1024,
         **kwargs: Any,
     ) -> Dict[str, Any]:
+        self._enforce_egress(messages, model=model)
         kw = dict(
             model=model,
             temperature=temperature,
@@ -1310,6 +1331,7 @@ class CloudEngine(InferenceEngine):
         max_tokens: int = 1024,
         **kwargs: Any,
     ) -> AsyncIterator[str]:
+        self._enforce_egress(messages, model=model)
         kw = dict(
             model=model,
             temperature=temperature,
@@ -1988,6 +2010,7 @@ class CloudEngine(InferenceEngine):
         **kwargs: Any,
     ) -> AsyncIterator[StreamChunk]:
         """Yield StreamChunks with content, tool_calls, and finish_reason."""
+        self._enforce_egress(messages, model=model)
         kw = dict(
             model=model,
             temperature=temperature,

@@ -89,6 +89,9 @@ class BrowserNavigateTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         url = params.get("url", "")
         if not url:
             return ToolResult(
@@ -514,6 +517,16 @@ class BrowserScreenshotTool(BaseTool):
     def execute(self, **params: Any) -> ToolResult:
         path = params.get("path")
         full_page = params.get("full_page", False)
+
+        if path:
+            from openjarvis.security.file_policy import protected_path_reason
+
+            if reason := protected_path_reason(str(path)):
+                return ToolResult(
+                    tool_name="browser_screenshot",
+                    content=f"Access denied (N5): cannot write screenshot to {reason}.",
+                    success=False,
+                )
 
         try:
             page = _session.page

@@ -96,14 +96,23 @@ class TaskScheduler:
         *,
         poll_interval: int = 60,
         bus: Any = None,
+        kill_switch: Any = None,
     ) -> None:
         self._store = store
         self._system = system
         self._poll_interval = poll_interval
         self._bus = bus
+        self._kill_switch = kill_switch
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
+
+    def _effective_kill_switch(self) -> Any:
+        if self._kill_switch is not None:
+            return self._kill_switch
+        from openjarvis.security.kill_switch import get_kill_switch
+
+        return get_kill_switch()
 
     # -- Public API ----------------------------------------------------------
 
@@ -188,22 +197,36 @@ class TaskScheduler:
 
     # -- Background loop -----------------------------------------------------
 
+    def tick(self) -> int:
+        """Run one poll cycle, returning the number of executed tasks."""
+        ks = self._effective_kill_switch()
+        if ks.is_engaged():
+            return 0
+        now = _now_iso()
+        with self._lock:
+            due = self._store.get_due_tasks(now)
+        executed = 0
+        for task_dict in due:
+            if ks.is_engaged():
+                break
+            task = ScheduledTask.from_dict(task_dict)
+            self._execute_task(task)
+            executed += 1
+        return executed
+
     def _poll_loop(self) -> None:
         """Poll for due tasks and execute them until stopped."""
         while not self._stop_event.is_set():
             try:
-                now = _now_iso()
-                with self._lock:
-                    due = self._store.get_due_tasks(now)
-                for task_dict in due:
-                    task = ScheduledTask.from_dict(task_dict)
-                    self._execute_task(task)
+                self.tick()
             except Exception:
                 logger.exception("Scheduler poll error")
             self._stop_event.wait(timeout=self._poll_interval)
 
     def _execute_task(self, task: ScheduledTask) -> None:
         """Execute a single due task and log the result."""
+        if self._effective_kill_switch().is_engaged():
+            return
         started_at = _now_iso()
 
         # Publish start event

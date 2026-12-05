@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, List
+from typing import Any, List, Optional
 
 from openjarvis.core.paths import get_config_dir
 from openjarvis.core.registry import ToolRegistry
@@ -52,7 +53,19 @@ class SkillManageTool(BaseTool):
                 "required": ["action"],
             },
             category="skill",
+            metadata={"confirmation_policy": "action_aware"},
         )
+
+    def requires_confirmation_for(
+        self, params: Optional[Mapping[str, Any]] = None
+    ) -> bool:
+        """Destructive (delete) and unknown/missing actions require bound approval."""
+        if not isinstance(params, Mapping):
+            return True
+        raw_action = params.get("action")
+        if not isinstance(raw_action, str) or not raw_action.strip():
+            return True
+        return raw_action.strip().lower() not in {"list", "load", "create"}
 
     def execute(self, **params: Any) -> ToolResult:
         action = params.get("action", "list")
@@ -80,8 +93,24 @@ class SkillManageTool(BaseTool):
                 success=False,
                 content="Skill name is required.",
             )
+        if "/" in name or "\\" in name or ".." in name:
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content=(
+                    "Access denied (N5): path traversal in skill name is forbidden."
+                ),
+            )
         self._skills_dir.mkdir(parents=True, exist_ok=True)
         path = self._skills_dir / f"{name}.toml"
+        from openjarvis.security.file_policy import protected_path_reason
+
+        if reason := protected_path_reason(path):
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content=f"Access denied (N5): cannot write skill to {reason}.",
+            )
         lines = [
             "[skill]",
             f'name = "{name}"',
@@ -140,7 +169,23 @@ class SkillManageTool(BaseTool):
         )
 
     def _delete(self, name: str) -> ToolResult:
+        if "/" in name or "\\" in name or ".." in name:
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content=(
+                    "Access denied (N5): path traversal in skill name is forbidden."
+                ),
+            )
         path = self._skills_dir / f"{name}.toml"
+        from openjarvis.security.file_policy import protected_path_reason
+
+        if reason := protected_path_reason(path):
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content=f"Access denied (N5): cannot delete {reason}.",
+            )
         if not path.exists():
             return ToolResult(
                 tool_name=self.spec.name,

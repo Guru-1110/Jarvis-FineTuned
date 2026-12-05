@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 from click.testing import CliRunner
 
 from openjarvis.cli._model_switch import (
@@ -159,6 +160,7 @@ class TestRuntimePanelBranches:
 
 
 class TestChatPickerIntegration:
+    @pytest.mark.usefixtures("cloud_safe_synthetic_prompts")
     def test_cloud_chat_never_receives_ollama_runtime_kwargs(self) -> None:
         engine = MagicMock()
         engine.generate.return_value = {"content": "ok"}

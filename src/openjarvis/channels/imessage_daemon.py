@@ -146,7 +146,10 @@ def run_daemon(
 
             if handler is not None:
                 try:
-                    response = handler(text)
+                    from openjarvis.security.taint import tainted_run_scope
+
+                    with tainted_run_scope("channel:imessage"):
+                        response = handler(text)
                     if response:
                         send_imessage(chat_identifier, response)
                 except Exception:

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import os
-from typing import Any, List, Optional
+from pathlib import Path
+from typing import Any, List, Optional, Sequence
 
 
 def validate_allowed_dirs(allowed_dirs: object) -> List[str]:
@@ -36,3 +37,38 @@ def resolve_allowed_dirs(allowed_dirs: Optional[List[str]]) -> List[str]:
 
         allowed_dirs = load_config().security.allowed_dirs
     return validate_allowed_dirs(allowed_dirs)
+
+
+def resolve_workspace_dirs(
+    workspace_dirs: Optional[Sequence[Path | str]] = None,
+) -> List[Path]:
+    """Resolve trusted workspace roots (defaults to configured allowed_dirs or cwd)."""
+    if workspace_dirs is not None:
+        return [Path(d).expanduser().resolve() for d in workspace_dirs]
+    try:
+        from openjarvis.core.config import load_config
+
+        configured = load_config().security.allowed_dirs
+        if configured:
+            return [Path(d).expanduser().resolve() for d in configured]
+    except Exception:
+        pass
+    return [Path.cwd().resolve()]
+
+
+def is_path_outside_workspace(
+    path: Path | str,
+    workspace_dirs: Optional[Sequence[Path | str]] = None,
+) -> bool:
+    """Return True if *path* resolves outside all trusted workspace directories."""
+    try:
+        resolved = Path(path).expanduser().resolve()
+        roots = resolve_workspace_dirs(workspace_dirs)
+        if not roots:
+            return True
+        return not any(
+            resolved == root or resolved.is_relative_to(root) for root in roots
+        )
+    except Exception:
+        # Fail closed: treat unreadable/unresolvable path as external.
+        return True

@@ -27,8 +27,9 @@ class TestInteractiveConfirm:
         fake_stdin = mock.MagicMock()
         fake_stdin.isatty.return_value = True
 
-        with mock.patch.object(sys, "stdin", fake_stdin), mock.patch(
-            "click.confirm", return_value=False
+        with (
+            mock.patch.object(sys, "stdin", fake_stdin),
+            mock.patch("click.confirm", return_value=False),
         ):
             assert _interactive_confirm("Run rm -rf /?") is False
 
@@ -39,8 +40,9 @@ class TestInteractiveConfirm:
         fake_stdin = mock.MagicMock()
         fake_stdin.isatty.return_value = True
 
-        with mock.patch.object(sys, "stdin", fake_stdin), mock.patch(
-            "click.confirm", return_value=True
+        with (
+            mock.patch.object(sys, "stdin", fake_stdin),
+            mock.patch("click.confirm", return_value=True),
         ):
             assert _interactive_confirm("Run ls?") is True
 

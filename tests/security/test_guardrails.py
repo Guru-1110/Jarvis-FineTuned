@@ -399,14 +399,17 @@ class TestGuardrailsInputPolicy:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["stream", "stream_full"])
 @pytest.mark.parametrize("mode", list(RedactionMode))
-async def test_stream_output_remains_post_hoc(method: str, mode: RedactionMode) -> None:
+async def test_stream_output_pre_yield_redaction(
+    method: str, mode: RedactionMode
+) -> None:
     bus = EventBus(record_history=True)
     backend = _recording_engine()
-    expected = ["my key ", "sk-abc123def456ghi789jkl012"]
+    secret = "sk-abc123def456ghi789jkl012"
+    expected: list[Any] = ["my key ", secret]
     if method == "stream_full":
         expected = [
-            StreamChunk(content=expected[0]),
-            StreamChunk(content=expected[1], tool_calls=[{"index": 0}]),
+            StreamChunk(content="my key "),
+            StreamChunk(content=secret, tool_calls=[{"index": 0}]),
             StreamChunk(
                 finish_reason="stop",
                 usage={"total_tokens": 3},
@@ -417,16 +420,40 @@ async def test_stream_output_remains_post_hoc(method: str, mode: RedactionMode) 
     getattr(backend, method).side_effect = lambda *a, **kw: _async_token_iter(expected)
     guarded = GuardrailsEngine(backend, mode=mode, bus=bus)
     iterator = getattr(guarded, method)([Message(Role.USER, "hello")], model="test")
-    for item in expected:
-        assert await iterator.__anext__() is item
-        assert not bus.history
-    with pytest.raises(StopAsyncIteration):
-        await iterator.__anext__()
+
+    yielded: list[Any] = []
+    if mode == RedactionMode.BLOCK:
+        with pytest.raises(SecurityBlockError):
+            async for item in iterator:
+                yielded.append(item)
+        yielded_text = "".join(
+            item if isinstance(item, str) else (item.content or "") for item in yielded
+        )
+        assert secret not in yielded_text
+        assert len(bus.history) == 1
+        event = bus.history[0]
+        assert event.event_type == EventType.SECURITY_BLOCK
+        assert event.data["direction"] == "output"
+        assert event.data["mode"] == "block"
+        assert event.data["findings"][0]["pattern"] == "openai_key"
+        return
+
+    async for item in iterator:
+        yielded.append(item)
+    yielded_text = "".join(
+        item if isinstance(item, str) else (item.content or "") for item in yielded
+    )
+    assert secret not in yielded_text
+    assert "[REDACTED:" in yielded_text
+    if method == "stream_full":
+        assert any(c.tool_calls == [{"index": 0}] for c in yielded)
+        assert any(c.finish_reason == "stop" for c in yielded)
+        assert any(c.usage == {"total_tokens": 3} for c in yielded)
     assert len(bus.history) == 1
     event = bus.history[0]
     assert event.event_type == EventType.SECURITY_ALERT
     assert event.data["direction"] == "output"
-    assert event.data["mode"] == f"{method}_post_hoc"
+    assert event.data["mode"] == f"{method}_pre_yield"
     assert event.data["findings"][0]["pattern"] == "openai_key"
 
 
@@ -444,22 +471,26 @@ class TestGuardrailsEngineStream:
         tokens = [t async for t in ge.stream(messages, model="test")]
         assert tokens == ["Hello", " ", "world"]
 
-    async def test_stream_scans_output_post_hoc(self) -> None:
-        """stream() publishes SECURITY_ALERT after yielding sensitive tokens."""
+    async def test_stream_redacts_output_pre_yield(self) -> None:
+        """Scrub sensitive output before yielding and publish SECURITY_ALERT."""
         bus = EventBus(record_history=True)
         mock = _make_mock_engine()
+        secret = "sk-abc123def456ghi789jkl012"
         mock.stream = lambda messages, **kw: _async_token_iter(
-            ["The key is ", "sk-abc123def456ghi789jkl012"],
+            ["The key is ", secret],
         )
         ge = GuardrailsEngine(mock, bus=bus)
 
         messages = [Message(role=Role.USER, content="show key")]
-        _ = [t async for t in ge.stream(messages, model="test")]
+        tokens = [t async for t in ge.stream(messages, model="test")]
 
+        full_out = "".join(tokens)
+        assert secret not in full_out
+        assert "[REDACTED:" in full_out
         alerts = [e for e in bus.history if e.event_type == EventType.SECURITY_ALERT]
         assert len(alerts) >= 1
         assert alerts[0].data["direction"] == "output"
-        assert alerts[0].data["mode"] == "stream_post_hoc"
+        assert alerts[0].data["mode"] == "stream_pre_yield"
 
     async def test_stream_publishes_alert_with_findings(self) -> None:
         """Alert event contains a non-empty findings list with 'pattern' key."""

@@ -208,6 +208,13 @@ class ChannelBridge:
         if action_lower == "pause":
             self._agent_manager.pause_agent(agent_id)
             return f"Agent '{agent_id}' paused."
+        from openjarvis.security.kill_switch import get_kill_switch
+
+        if get_kill_switch().is_engaged():
+            return (
+                f"Blocked: global kill switch is engaged; cannot {action_lower} "
+                f"agent '{agent_id}'."
+            )
         if action_lower == "resume":
             self._agent_manager.resume_agent(agent_id)
             return f"Agent '{agent_id}' resumed."
@@ -239,6 +246,10 @@ class ChannelBridge:
         channel_type: str,
         max_length: int,
     ) -> str:
+        from openjarvis.security.kill_switch import get_kill_switch
+
+        if get_kill_switch().is_engaged():
+            return "Paused: global kill switch is engaged."
         self._session_store.append_message(sender_id, channel_type, "user", content)
 
         # Build context from conversation history
@@ -255,17 +266,22 @@ class ChannelBridge:
                 f"Previous conversation:\n{context_str}\n\nCurrent message: {content}"
             )
 
+        from openjarvis.security.taint import tainted_run_scope
+
+        taint_src = f"channel:{channel_type or 'unknown'}"
         # Try DeepResearchAgent first
         if self._deep_research_agent is not None:
             try:
-                result = self._deep_research_agent.run(content)
+                with tainted_run_scope(taint_src):
+                    result = self._deep_research_agent.run(content)
                 response_text = result.content or "No results found."
             except Exception as exc:
                 logger.error("DeepResearch agent failed: %s", exc)
                 response_text = f"Research error: {exc}"
         elif self._system is not None:
             try:
-                result = self._system.ask(query)
+                with tainted_run_scope(taint_src):
+                    result = self._system.ask(query)
                 response_text = result.get("content", str(result))
             except Exception:
                 logger.exception("Error in JarvisSystem.ask()")

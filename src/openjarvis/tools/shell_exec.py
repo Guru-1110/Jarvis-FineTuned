@@ -68,9 +68,7 @@ def _filter_env_passthrough(requested: Any) -> List[str]:
         )
         return []
 
-    allowlist_map = {
-        allowed.upper(): allowed for allowed in _ENV_PASSTHROUGH_ALLOWLIST
-    }
+    allowlist_map = {allowed.upper(): allowed for allowed in _ENV_PASSTHROUGH_ALLOWLIST}
     accepted: list[str] = []
     for key in requested:
         if not isinstance(key, str):
@@ -103,6 +101,7 @@ def _filter_env_passthrough(requested: Any) -> List[str]:
         else:
             accepted.append(allowlist_map[upper_key])
     return accepted
+
 
 # Environment variables always passed through on every platform.
 _PORTABLE_ENV_KEYS = (
@@ -182,6 +181,11 @@ class ShellExecTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked(
+            content="Command blocked: kill switch engaged."
+        )
+        if blocked is not None:
+            return blocked
         command = params.get("command", "")
         if not command:
             return ToolResult(
@@ -217,6 +221,17 @@ class ShellExecTool(BaseTool):
                     content=f"Working directory is not a directory: {working_dir}",
                     success=False,
                 )
+
+        from openjarvis.security.file_policy import detect_protected_shell_write
+
+        if reason := detect_protected_shell_write(command, working_dir=working_dir):
+            return ToolResult(
+                tool_name="shell_exec",
+                content=(
+                    f"Access denied (N5): shell modification of {reason} is blocked."
+                ),
+                success=False,
+            )
 
         # Build sanitised environment
         env: dict[str, str] = {}

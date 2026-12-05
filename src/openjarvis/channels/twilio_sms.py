@@ -110,8 +110,7 @@ class TwilioSMSChannel(BaseChannel):
             content=body,
             message_id=message_sid,
         )
-        for handler in self._handlers:
-            handler(msg)
+        self._dispatch_incoming(self._handlers, msg)
         if self._bus:
             self._bus.publish(
                 EventType.CHANNEL_MESSAGE_RECEIVED,

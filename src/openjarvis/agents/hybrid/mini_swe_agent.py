@@ -41,6 +41,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -163,7 +164,7 @@ def _rewrite_testbed_paths(command: str, workdir: Path) -> str:
         new = f"cd {wd}"
     # Replace any other /testbed path references (word-boundary so we don't
     # clobber e.g. /testbedrock).
-    new = re.sub(r"/testbed(?=/|\b)", wd, new)
+    new = re.sub(r"/testbed(?=/|\b)", lambda _m: wd, new)
     return new
 
 
@@ -212,6 +213,32 @@ def _decode_bash_output(raw: bytes, exit_code: int) -> str:
     return decoded
 
 
+def _terminate_bash_proc(proc: subprocess.Popen[bytes]) -> None:
+    """Terminate *proc* (whole process group on POSIX, terminate/kill on Windows)."""
+    if os.name == "posix" and hasattr(os, "killpg"):
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(proc.pid, sig)
+            except (ProcessLookupError, PermissionError):
+                return
+            try:
+                proc.wait(timeout=5)
+                return
+            except subprocess.TimeoutExpired:
+                continue
+        return
+    for action in (proc.terminate, proc.kill):
+        try:
+            action()
+        except OSError:
+            return
+        try:
+            proc.wait(timeout=2)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def _run_bash(
     command: str, workdir: Path, *, timeout: int = 120, output_cap: int = 10_000
 ) -> Dict[str, Any]:
@@ -221,19 +248,26 @@ def _run_bash(
     The command is launched in its own process group (``start_new_session``)
     so a model-issued command that backgrounds a long-lived child (a dev
     server, ``sleep``, a hung test runner) can be killed *as a tree* on
-    timeout. Plain ``subprocess.run(..., capture_output=True, timeout=...)``
-    only kills the direct child and then re-blocks on ``communicate()``
-    draining the pipe — which a surviving grandchild holds open forever,
-    silently wedging the whole agent loop.
+    timeout or kill-switch engage.
     """
+    from openjarvis.security.kill_switch import get_kill_switch
+
     t0 = time.time()
+    ks = get_kill_switch()
+    if ks.is_engaged():
+        return {
+            "stdout": "",
+            "stderr": "Execution blocked: kill switch engaged.",
+            "exit_code": -1,
+            "timed_out": False,
+            "truncated": False,
+            "kill_switch_engaged": True,
+            "latency_s": time.time() - t0,
+        }
     command = _rewrite_testbed_paths(command, workdir)
     # Capture as bytes (no ``text=True``) so a tool invocation that emits
     # binary output (compiled artifact, image, PDF, gzipped tarball) can't
-    # crash the loop on a strict UTF-8 decode mid-``communicate()``. We
-    # decode below with ``errors="replace"`` and, if the result looks
-    # binary (null byte or >5% replacement chars), substitute a stub so
-    # the model doesn't waste tokens / context on Mojibake.
+    # crash the loop on a strict UTF-8 decode mid-``communicate()``.
     proc = subprocess.Popen(
         ["bash", "-lc", command],
         cwd=str(workdir),
@@ -241,31 +275,53 @@ def _run_bash(
         stderr=subprocess.PIPE,
         start_new_session=True,
     )
-    try:
-        stdout_b, stderr_b = proc.communicate(timeout=timeout)
-        exit_code = proc.returncode
-        timed_out = False
-    except subprocess.TimeoutExpired:
-        # Kill the whole process group so backgrounded grandchildren can't
-        # keep the stdout/stderr pipe open and deadlock the drain below.
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            try:
-                os.killpg(proc.pid, sig)
-            except (ProcessLookupError, PermissionError):
-                break
-            try:
-                proc.wait(timeout=5)
-                break
-            except subprocess.TimeoutExpired:
-                continue
+    comm_box: Dict[str, Any] = {}
+    done_ev = threading.Event()
+
+    def _drain() -> None:
         try:
-            stdout_b, stderr_b = proc.communicate(timeout=10)
-        except subprocess.TimeoutExpired:
-            stdout_b, stderr_b = b"", b""
-        stdout_b = stdout_b or b""
-        stderr_b = stderr_b or b""
-        exit_code = -1
-        timed_out = True
+            out_b, err_b = proc.communicate()
+            comm_box["stdout"] = out_b
+            comm_box["stderr"] = err_b
+        except BaseException as exc:
+            comm_box["exc"] = exc
+        finally:
+            done_ev.set()
+
+    drainer = threading.Thread(target=_drain, daemon=True)
+    drainer.start()
+
+    deadline = time.monotonic() + float(timeout)
+    timed_out = False
+    killed_by_ks = False
+    while not done_ev.is_set():
+        if ks.is_engaged():
+            killed_by_ks = True
+            _terminate_bash_proc(proc)
+            done_ev.wait(timeout=2.0)
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            timed_out = True
+            _terminate_bash_proc(proc)
+            done_ev.wait(timeout=2.0)
+            break
+        done_ev.wait(timeout=min(remaining, 0.25))
+
+    if killed_by_ks:
+        return {
+            "stdout": "",
+            "stderr": "Execution aborted: kill switch engaged.",
+            "exit_code": -1,
+            "timed_out": False,
+            "truncated": False,
+            "kill_switch_engaged": True,
+            "latency_s": time.time() - t0,
+        }
+
+    stdout_b = comm_box.get("stdout") or b""
+    stderr_b = comm_box.get("stderr") or b""
+    exit_code = -1 if timed_out else proc.returncode
     stdout = _decode_bash_output(stdout_b, exit_code)
     stderr = _decode_bash_output(stderr_b, exit_code)
     truncated = False
@@ -564,7 +620,12 @@ def _loop_cloud_anthropic(
     tokens_out = 0
     final_text = ""
     turns = 0
+    from openjarvis.security.kill_switch import get_kill_switch
+
     for turn in range(1, max_turns + 1):
+        if get_kill_switch().is_engaged():
+            final_text = "Agent run paused: kill switch engaged."
+            break
         turns = turn
         kwargs: Dict[str, Any] = {
             "model": model,
@@ -715,7 +776,12 @@ def _loop_cloud_openai(
     tokens_out = 0
     final_text = ""
     turns = 0
+    from openjarvis.security.kill_switch import get_kill_switch
+
     for turn in range(1, max_turns + 1):
+        if get_kill_switch().is_engaged():
+            final_text = "Agent run paused: kill switch engaged."
+            break
         turns = turn
         kwargs: Dict[str, Any] = {
             "model": model,
@@ -932,7 +998,12 @@ def _loop_cloud_gemini(
     tokens_out = 0
     final_text = ""
     turns = 0
+    from openjarvis.security.kill_switch import get_kill_switch
+
     for turn in range(1, max_turns + 1):
+        if get_kill_switch().is_engaged():
+            final_text = "Agent run paused: kill switch engaged."
+            break
         turns = turn
         cfg = types.GenerateContentConfig(
             temperature=0.0,
@@ -1370,7 +1441,12 @@ def _loop_local(
     tokens_out = 0
     final_text = ""
     turns = 0
+    from openjarvis.security.kill_switch import get_kill_switch
+
     for turn in range(1, max_turns + 1):
+        if get_kill_switch().is_engaged():
+            final_text = "Agent run paused: kill switch engaged."
+            break
         turns = turn
         if (
             compact_at_tokens > 0

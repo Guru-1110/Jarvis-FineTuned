@@ -20,6 +20,8 @@ from openjarvis.engine.cloud import (
 )
 from tests.engine.conftest import CLOUD_KEY_ENV_VARS
 
+pytestmark = pytest.mark.usefixtures("cloud_safe_synthetic_prompts")
+
 
 class TestEstimateCost:
     def test_known_model(self) -> None:

@@ -233,9 +233,6 @@ class DeepResearchAgent(ToolUsingAgent):
                 messages.insert(-1, Message(role=Role.USER, content=ex["input"]))
                 messages.insert(-1, Message(role=Role.ASSISTANT, content=ex["output"]))
 
-        # Prepare OpenAI-format tool definitions for native function calling
-        tools_openai = [t.to_openai_function() for t in self._tools]
-
         all_tool_results: list[ToolResult] = []
         turns = 0
         total_usage: dict[str, int] = {
@@ -245,12 +242,22 @@ class DeepResearchAgent(ToolUsingAgent):
         }
 
         for _turn in range(self._max_turns):
+            paused = self._check_kill_switch_pause(
+                turns=turns,
+                tool_results=all_tool_results,
+                messages=messages,
+                context=context,
+                metadata=total_usage,
+            )
+            if paused is not None:
+                return paused
             turns += 1
 
             if self._loop_guard:
                 messages = self._loop_guard.compress_context(messages)
 
-            # Pass tools to engine for native function calling
+            # Pass exposed tools dynamically (respecting F13 taint stripping)
+            tools_openai = self._executor.get_openai_tools() if self._tools else []
             result = self._generate(messages, tools=tools_openai)
 
             # Accumulate token usage
@@ -311,6 +318,15 @@ class DeepResearchAgent(ToolUsingAgent):
 
             # Execute each tool call and append results
             for tc_raw in tool_calls_raw:
+                paused = self._check_kill_switch_pause(
+                    turns=turns,
+                    tool_results=all_tool_results,
+                    messages=messages,
+                    context=context,
+                    metadata=total_usage,
+                )
+                if paused is not None:
+                    return paused
                 tc = ToolCall(
                     id=tc_raw["id"],
                     name=_tc_name(tc_raw),

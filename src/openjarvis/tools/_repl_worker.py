@@ -591,6 +591,8 @@ def _read_ipc_line(
     timeout: float,
     *,
     max_bytes: int = DEFAULT_MAX_IPC_BYTES,
+    cancel_check: Optional[Callable[[], bool]] = None,
+    poll_interval: float = 0.25,
 ) -> Tuple[Optional[str], bool, bool, Optional[BaseException], threading.Thread]:
     """Read one size-bounded IPC line from *pipe* within *timeout* seconds.
 
@@ -614,8 +616,20 @@ def _read_ipc_line(
         name="openjarvis-repl-ipc-reader",
     )
     thread.start()
-    if not done.wait(timeout=max(timeout, 0.0)):
-        return None, True, False, None, thread
+    if cancel_check is None:
+        if not done.wait(timeout=max(timeout, 0.0)):
+            return None, True, False, None, thread
+    else:
+        deadline = time.monotonic() + max(timeout, 0.0)
+        slice_sec = max(0.05, float(poll_interval))
+        while not done.is_set():
+            if cancel_check():
+                return None, False, False, None, thread
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None, True, False, None, thread
+            if done.wait(timeout=min(remaining, slice_sec)):
+                break
     thread.join(timeout=0.5)
     if err_box:
         return None, False, False, err_box[0], thread
@@ -677,6 +691,14 @@ if not globals().get("_ATEXIT_REGISTERED"):
     _ATEXIT_REGISTERED = True
 
 
+def _ensure_kill_switch_hook() -> Any:
+    from openjarvis.security.kill_switch import get_kill_switch
+
+    ks = get_kill_switch()
+    ks.register_cancel_hook(_close_all_managers)
+    return ks
+
+
 class ReplWorkerManager:
     """Shared session/process pool for isolated REPL worker subprocesses."""
 
@@ -712,6 +734,9 @@ class ReplWorkerManager:
         reset: bool = False,
     ) -> WorkerSession:
         """Return an active session or lazily spawn one (LRU-evicting if full)."""
+        ks = _ensure_kill_switch_hook()
+        if ks.is_engaged():
+            raise RuntimeError("REPL blocked: kill switch engaged.")
         stale: Optional[WorkerSession] = None
         evicted: Optional[WorkerSession] = None
 
@@ -951,6 +976,14 @@ class ReplWorkerManager:
         callbacks: Optional[Mapping[str, Callable[..., Any]]] = None,
     ) -> WorkerExecOutcome:
         """Execute *code* in *session*, handling host callback IPC frames."""
+        ks = _ensure_kill_switch_hook()
+        if ks.is_engaged():
+            self.close_session(session.session_id, immediate=True)
+            return WorkerExecOutcome(
+                output="Execution blocked: kill switch engaged.",
+                success=False,
+                timed_out=False,
+            )
         req = json.dumps({"op": "exec", "code": code}, ensure_ascii=True)
         if len(req) + 1 > self.max_ipc_bytes:
             return WorkerExecOutcome(
@@ -1000,7 +1033,17 @@ class ReplWorkerManager:
                     proc.stdout,
                     remaining,
                     max_bytes=self.max_ipc_bytes,
+                    cancel_check=ks.is_engaged,
                 )
+                if ks.is_engaged():
+                    self.close_session(session.session_id, immediate=True)
+                    reader.join(timeout=1.0)
+                    return WorkerExecOutcome(
+                        output="Execution blocked: kill switch engaged.",
+                        success=False,
+                        timed_out=False,
+                        fatal_error=True,
+                    )
                 if timed_out:
                     self.close_session(session.session_id, immediate=True)
                     reader.join(timeout=1.0)
@@ -1048,6 +1091,14 @@ class ReplWorkerManager:
                     )
 
                 if msg.get("type") == "callback":
+                    if ks.is_engaged():
+                        self.close_session(session.session_id, immediate=True)
+                        return WorkerExecOutcome(
+                            output="Execution blocked: kill switch engaged.",
+                            success=False,
+                            timed_out=False,
+                            fatal_error=True,
+                        )
                     calls_made += 1
                     if calls_made > self.max_callback_calls + 1:
                         self.close_session(session.session_id, immediate=True)
