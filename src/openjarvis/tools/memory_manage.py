@@ -15,30 +15,37 @@ from openjarvis.tools._stubs import BaseTool, ToolSpec
 class MemoryManageTool(BaseTool):
     """Manage persistent agent memory (MEMORY.md)."""
 
-    def __init__(self, memory_path: Path | str | None = None) -> None:
+    def __init__(
+        self,
+        memory_path: Path | str | None = None,
+        *,
+        pending_store: Any = None,
+    ) -> None:
         if memory_path is None:
             memory_path = get_config_dir() / "MEMORY.md"
         self._memory_path = Path(memory_path).expanduser()
+        self._pending_store = pending_store
 
     @property
     def spec(self) -> ToolSpec:
         return ToolSpec(
             name="memory_manage",
             description=(
-                "Read, add, update, or remove entries in persistent agent memory."
+                "Read, suggest, add, update, or remove entries in "
+                "persistent agent memory."
             ),
             parameters={
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["read", "add", "update", "remove"],
+                        "enum": ["read", "suggest", "add", "update", "remove"],
                         "description": "Action to perform on memory.",
                     },
                     "entry": {
                         "type": "string",
                         "description": (
-                            "The memory entry content (for add/update/remove)."
+                            "The memory entry content (for suggest/add/update/remove)."
                         ),
                     },
                     "new_entry": {
@@ -46,6 +53,18 @@ class MemoryManageTool(BaseTool):
                         "description": (
                             "Replacement content (for update action only)."
                         ),
+                    },
+                    "source": {
+                        "type": "string",
+                        "description": "Origin/provenance source label.",
+                    },
+                    "confidence": {
+                        "type": "number",
+                        "description": "Confidence score in [0.0, 1.0].",
+                    },
+                    "expires_at": {
+                        "type": "string",
+                        "description": "Optional expiry timestamp (ISO-8601 or epoch).",
                     },
                 },
                 "required": ["action"],
@@ -67,6 +86,13 @@ class MemoryManageTool(BaseTool):
             )
         if action == "read":
             return self._read()
+        elif action == "suggest":
+            return self._suggest(
+                entry,
+                source=str(params.get("source", "") or "agent"),
+                confidence=params.get("confidence", 0.85),
+                expires_at=params.get("expires_at"),
+            )
         elif action == "add":
             return self._add(entry)
         elif action == "update":
@@ -78,6 +104,55 @@ class MemoryManageTool(BaseTool):
             success=False,
             content=f"Unknown action: {action}",
         )
+
+    def _suggest(
+        self,
+        entry: str,
+        *,
+        source: str = "agent",
+        confidence: Any = 0.85,
+        expires_at: Any = None,
+    ) -> ToolResult:
+        clean = str(entry or "").strip()
+        if not clean:
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content="Entry cannot be empty.",
+            )
+        from openjarvis.memory.pending import PendingMemoryStore
+
+        store = (
+            self._pending_store
+            if self._pending_store is not None
+            else PendingMemoryStore()
+        )
+        close_after = self._pending_store is None
+        try:
+            item = store.stage(
+                clean,
+                source=source,
+                source_type="external",
+                confidence=float(confidence if confidence is not None else 0.85),
+                expires_at=expires_at,
+                target_kind="memory_md",
+                metadata={"memory_path": str(self._memory_path)},
+            )
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=True,
+                content=f"Staged pending memory suggestion {item.id} for user review.",
+                metadata={"suggestion_id": item.id, "status": item.status},
+            )
+        except Exception as exc:
+            return ToolResult(
+                tool_name=self.spec.name,
+                success=False,
+                content=f"Failed to stage suggestion: {exc}",
+            )
+        finally:
+            if close_after:
+                store.close()
 
     def _read(self) -> ToolResult:
         content = ""

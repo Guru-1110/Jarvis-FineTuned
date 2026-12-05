@@ -977,6 +977,10 @@ class StorageConfig:
     facts_path: str = field(
         default_factory=lambda: str(get_config_dir() / "memory_facts.jsonl")
     )
+    default_fact_ttl_seconds: float = 0.0  # 0 = no default expiration
+    pending_db_path: str = field(
+        default_factory=lambda: str(get_config_dir() / "pending_memories.db")
+    )
 
 
 # Backward-compatibility alias
