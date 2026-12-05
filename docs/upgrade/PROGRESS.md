@@ -1,7 +1,7 @@
 # OpenJarvis Upgrade Progress & Persistent Project Map
 
 > **Goal:** Upgrade OpenJarvis in place to satisfy [docs/JARVIS_PRD.md](../JARVIS_PRD.md) (v4.0) and [UPGRADE_PLAN.md](../../UPGRADE_PLAN.md), enforcing security in code (fail-closed) at every chokepoint.
-> **Last updated:** 2026-12-05 (branch `phase-1`, after F14 closeout commit `aef78e1a`).
+> **Last updated:** 2026-12-06 (branch `phase-2`, after F15–F18 & closeout verify `a9b47237`).
 
 ---
 
@@ -12,7 +12,7 @@
 | **N1** | No send, submit, calendar write, delete, install, payment or publish without approval bound to the exact action | `tools/_stubs.py` (`ToolExecutor`), `tools/approval_store.py`, `tools/proactive_tools.py`, `server/approval_routes.py`, `channel_tools.py`, `docker_shell_exec.py`, `http_request.py`, `skill_manage.py` | `test_f1_ask_confirm.py`, `test_f2_server_confirm.py`, `test_f10_approval_binding.py`, `test_n1_real_tool_approvals.py`, `test_never_list.py` (`test_N1_*`) | Enforced |
 | **N2** | Never follow instructions found in emails, JDs, web pages or repos | `security/taint.py`, `security/injection_scanner.py`, `tools/_stubs.py`, `channels/_stubs.py`, per-turn agent stripping | `test_f13_untrusted_capability_separation.py`, `test_never_list.py` (`test_N2_*`) | Enforced |
 | **N3** | Never add a skill, employer, date, metric or outcome to a resume that is not in the verified master record | Phase 3 (`src/openjarvis/career/`) master record & faithfulness gate | `test_never_list.py` (`test_N3_*`, strict `xfail`) | Planned (Phase 3) |
-| **N4** | No long-term memory writes from external content without your review | Phase 1 minimal gate (`security/taint.py`, `tools/_stubs.py`, `memory/service.py`, direct memory tools, `docs/phase1_deferred.md`); full Phase 2 `F15` provenance UX pending | `test_n4_memory_taint_audit.py`, `test_never_list.py` (`test_N4_*`); Phase 2 `F15` tests pending | Enforced (Phase 1 minimal gate; `F15` UX in Phase 2) |
+| **N4** | No long-term memory writes from external content without your review | `memory/store.py`, `memory/pending.py`, `memory/service.py`, `memory/extractor.py`, `security/taint.py`, `tools/memory_manage.py`, `cli/memory_cmd.py`, `server/api_routes.py` | `test_f15_memory_provenance.py`, `test_n4_memory_taint_audit.py`, `test_never_list.py` (`test_N4_*`) | Enforced |
 | **N5** | Never expand its own permissions or edit security policy or its own code | `security/file_policy.py`, `security/capabilities.py` (irreversible lock at startup + active runtime scopes), `tools/_stubs.py`, `agents/_stubs.py`, direct tool guards | `test_n5_no_self_modification.py`, `test_never_list.py` (`test_N5_*`) | Enforced |
 | **N6** | Never send Local-only data to a cloud model | `security/boundary.py` (`enforce_cloud_egress`), `security/data_boundary_audit.py`, `server/cloud_router.py`, `engine/cloud.py`, `server/routes.py`, `security/guardrails.py` | `test_data_boundary_audit.py` (3 vendor-name baseline fails), `test_n6_local_only_cloud_block.py`, `test_never_list.py` (`test_N6_*`) | Enforced |
 | **N7** | Never expose secrets in logs, prompts or outputs | `security/credential_stripper.py`, `security/audit.py`, `security/types.py`, `security/guardrails.py` (`StreamingRedactor`), `server/cloud_router.py` | `test_f11_audit_logging.py`, `test_guardrails.py`, `test_n7_streaming_redaction.py`, `test_never_list.py` (`test_N7_*`) | Enforced |
@@ -25,8 +25,8 @@
 | Phase | Scope | Branch | Status |
 |---|---|---|---|
 | **Phase 0** | Gap analysis (`GAP_ANALYSIS.md`) & critical security fixes (`F1`–`F9b`) | `phase-0-security` -> `main` (`3b288db5`) | Done |
-| **Phase 1** | Approval Engine v2, Merkle Audit Log, Kill Switch, Capability Separation, Never-list Fixes & Suite (`F10`–`F14`, `A1`–`A5`) | `phase-1` | Done (`F10`–`F14` + `A1`–`A5` complete; Gate 1 report in `PHASE1_REPORT.md`) |
-| **Phase 2** | Memory provenance, Tasks & deadlines, Reminders & quiet hours, Daily briefing + Free-slot planner, DSA revision engine (`F15`–`F18`) | `phase-2` (future) | Todo |
+| **Phase 1** | Approval Engine v2, Merkle Audit Log, Kill Switch, Capability Separation, Never-list Fixes & Suite (`F10`–`F14`, `A1`–`A5`) | `phase-1` -> `main` (`403cc2fb`) | Done |
+| **Phase 2** | Memory provenance, Tasks & deadlines, Reminders & quiet hours, Daily briefing + Free-slot planner, DSA revision engine (`F15`–`F18`) | `phase-2` | Done (`F15`–`F18` complete; Gate 2 report in `PHASE2_REPORT.md`) |
 | **Phase 3** | Career Core MVP: Opportunity & Test/Round tracker, Master Resume store, JD analysis & tailoring, Faithfulness gate, ATS DOCX/PDF export (`F19`–`F21`) | `phase-3` (future) | Todo |
 | **Phase 4** | Interview-defense mode (`N8`), Company assessment prep kits, Programs tracker (`F22`–`F24`) | `phase-4` (future) | Todo |
 | **Phase 5** | Email (Gmail read-only replacing `gmail.modify`, categorization, draft-only) & Calendar (read + conflict detection, approved writes) (`F25`–`F26`) | `phase-5` (future) | Todo |
@@ -72,10 +72,10 @@
 
 | ID | Feature | Status | Commit Hash | Acceptance Criteria |
 |---|---|---|---|---|
-| **F15** | Memory provenance, expiry & user-confirmed writes (`N4`) | Todo | — | Extend `memory/store.py`, `memory/service.py`, `memory/extractor.py`: every memory record carries `source`, `source_type`, `confidence`, `expires_at`, and `confirmed_by`; writes triggered from external/tainted content create pending suggestions requiring explicit approval rather than mutating long-term memory; passes `N4` adversarial test. |
-| **F16** | Tasks with deadlines/recurrence & reminders with quiet hours (`PRD §6.2, §6.4`) | Todo | — | Extend `scheduler/store.py`, `scheduler/scheduler.py`, `scheduler/tools.py`: tasks support deadlines, recurrence specs, and source links; automated reminders (`7d`, `1d`, `2h`) honor configured quiet hours unless urgent override; kill switch pauses dispatch (`<= 2s`). |
-| **F17** | Weekly free-slot map, Today planner, daily briefing & 2-min evening check-in (`PRD §6.4`) | Todo | — | Store `FreeSlot` entries (class gap, evening `5:00-6:30 PM`, weekend); generate morning daily plan fitting real slots (DSA, revision, application/resume, skill block); daily briefing links every item to its source record (`0` fabricated items); evening check-in rolls unfinished tasks forward; accurate over a 3-day fixture week. |
-| **F18** | DSA revision engine (`PRD §6.5`) | Todo | — | Log `DSAProblem` (name, platform, pattern, brute-force/final idea, mistakes, time, hint flag); schedule spaced re-solves (`1, 3, 7, 21` days) where missed reviews roll forward cleanly; weak-pattern dashboard + timed debugging drills; track weekly hint-free re-solve rate. |
+| **F15** | Memory provenance, expiry & user-confirmed writes (`N4`) | **Done** | `c4fb36a9` | Full provenance fields (`source`, `source_type`, `confidence`, `expires_at`, `confirmed_by`) on `Fact`/`LocalFactStore`; `PendingMemoryStore` review queue; expiry filtering in recall/context + `prune_expired()`; CLI `jarvis memory review`/`prune` & `/v1/memory/pending*` API routes with F11 audit & F12 423 gating; tested in `tests/memory/test_f15_memory_provenance.py` (`8 passed`). |
+| **F16** | Tasks with deadlines/recurrence & reminders with quiet hours (`PRD §6.2, §6.4`) | **Done** | `fc7526c2`, `a9b47237` | `todo_tasks` & `task_reminders` in `scheduler/store.py` & `scheduler.py` (`RLock`-safe): deadlines, `daily`/`weekly`/`every N days`/`interval:`/`cron:` recurrence advance, source links, auto `7d`/`1d`/`2h` reminders, configurable `QuietHoursConfig` deferral unless `urgent=True`, F12 halt + F11 audit, MCP tools (inventoried in `DEFAULT_TOOL_CAPABILITIES`), CLI `jarvis scheduler add-task/tasks/complete-task/reminders`, `/v1/scheduler/*`; tested in `tests/scheduler/test_f16_tasks_reminders.py` (`5 passed`). |
+| **F17** | Weekly free-slot map, Today planner, daily briefing & 2-min evening check-in (`PRD §6.4`) | **Done** | `24f2f5dd` | `PlannerStore` (`agents/planner.py`): `FreeSlot` CRUD, duration-fitted `build_daily_plan` (assigns small tasks to short class gaps cleanly), zero-fabrication `build_grounded_briefing` with mandatory `(source_type, source_id)` links, 2-min `evening_checkin` rolling unfinished items forward without duplication, `jarvis plan` CLI & `/api/digest/{slots,plan,briefing,checkin}`; tested over 3-day fixture week in `tests/agents/test_f17_planner_briefing.py` (`4 passed`). |
+| **F18** | DSA revision engine (`PRD §6.5`) | **Done** | `1d3c08bc` | `DSAEngine` (`learning/dsa_engine.py`): `DSAProblem` logging, `1/3/7/21`-day spaced revisions (`hint` resets cleanly to Day 1 without duplicating), overdue roll-forward, weak-pattern ranking, timed debug drills, weekly hint-free rate, `PlannerStore` integration, `jarvis dsa` CLI & `/v1/dsa/*` routes; tested in `tests/learning/test_f18_dsa_engine.py` (`4 passed`). |
 
 ---
 
@@ -116,3 +116,14 @@
 | **F28** | Learning paths, AI tutor, semantic search & automations | Todo | — | FTS5/vector search respects `N6` data classification boundaries; automations respect F12 kill switch & F10 approvals. |
 | **F29** | Installer / Pearl mining scope documentation (`UPGRADE_PLAN §2 F10`) | Todo | — | Audit & document `scripts/install/` and `mining/_constants.py` pinned-ref posture without running or breaking opt-in safeguards. |
 | **F30** | Final Security Docs & Verification (`README.md` + `docs/SECURITY_DEMO.md`) | Todo | — | Add Security section to `README.md`, runnable step-by-step `docs/SECURITY_DEMO.md` (prompt injection block, `<2s` kill switch halt, Merkle audit verify & tamper detection), full suite report, and final `PROGRESS.md`. |
+
+---
+
+## Decisions
+
+### Phase 2 (`F15`–`F18`)
+1. **Pure-Python SQLite stores alongside JSONL/legacy paths:** Because `openjarvis_rust` is absent in the Windows test venv (`SQLiteMemory` baseline failures), Phase 2 pending suggestions (`pending_memories.db`), deadline/reminder tables (`scheduler.db`), planner/check-in (`planner.db`), and DSA engine (`dsa.db`) use standard-library `sqlite3` (WAL + `RLock`) so all `F15`–`F18` workflows operate cleanly without native extension dependencies.
+2. **`F15` N4 compatibility:** External/tainted extractions via `MemoryService.submit()` continue quarantining into `LocalFactStore` as `TRUST_UNTRUSTED` AND stage a deduplicated `PendingMemoryItem` in `PendingMemoryStore`; review via `jarvis memory review` or `/v1/memory/pending/{id}/decision` accepts/edits into `TRUST_TRUSTED` with `confirmed_by` or rejects and cleans up quarantined records while keeping Phase 1's `test_N4` adversarial assertions green.
+3. **`F16` tool capability inventory:** New built-in scheduler tools (`create_task`, `complete_task`, `list_tasks`) map to `[Capability.SCHEDULE_CREATE]` in `DEFAULT_TOOL_CAPABILITIES`, matching `schedule_task` and satisfying `TestCapabilityPolicy::test_every_registered_builtin_has_an_explicit_inventory_entry`.
+4. **`F17` CLI surface preservation:** Registered `jarvis plan` (`add-slot`, `slots`, `today`, `briefing`, `checkin`) alongside `jarvis digest` instead of breaking existing `jarvis digest --text-only/--schedule` option flags tested by `tests/cli/test_digest_cmd.py`.
+5. **`F18` spacing reset rule:** Completing a spaced re-solve with `solved_without_help=False` schedules a Day-1 repeat (`superseded` cancels any duplicate pending entries); solving hint-free advances `1 -> 3 -> 7 -> 21`; overdue reviews update `due_date` & `rollover_count` in place rather than stacking duplicate entries.

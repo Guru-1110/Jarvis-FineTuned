@@ -22,9 +22,9 @@
 - **Files Touched:** `src/openjarvis/memory/{store.py,service.py,extractor.py,__init__.py}`, `src/openjarvis/tools/storage/_store.py` (or SQLite memory schema), `src/openjarvis/tools/memory_manage.py`, `src/openjarvis/cli/memory_cmd.py`, `src/openjarvis/server/{routes.py or memory_routes.py,app.py}`, `src/openjarvis/security/taint.py`.
 - **Tests:** `tests/memory/test_f15_memory_provenance.py`, `tests/memory/test_fact_store.py`, `tests/memory/test_memory_service.py`, `tests/cli/test_memory_cmd.py`, `tests/security/test_never_list.py`.
 - **Acceptance Criteria:**
-  - Every stored fact/memory persists `source`, `source_type`, `confidence`, `expires_at`, `confirmed_by`.
-  - External/tainted writes stage pending suggestions; zero silent `TRUST_AUTO` promotion or `MEMORY.md` mutation; N4 adversarial test passes.
-  - Expired entries excluded from recall and removed by prune; accept/edit/reject audited in F11.
+  - [x] Every stored fact/memory persists `source`, `source_type`, `confidence`, `expires_at`, `confirmed_by`.
+  - [x] External/tainted writes stage pending suggestions; zero silent `TRUST_AUTO` promotion or `MEMORY.md` mutation; N4 adversarial test passes.
+  - [x] Expired entries excluded from recall and removed by prune; accept/edit/reject audited in F11.
 
 ## F16 — Tasks with Deadlines/Recurrence & Reminders with Quiet Hours
 - **Scope:**
@@ -34,8 +34,8 @@
 - **Files Touched:** `src/openjarvis/scheduler/{store.py,scheduler.py,tools.py}`, `src/openjarvis/core/config.py`, `src/openjarvis/cli/scheduler_cmd.py`, `src/openjarvis/server/{scheduler_routes.py or routes.py,app.py}`.
 - **Tests:** `tests/scheduler/test_f16_tasks_reminders.py`, `tests/scheduler/test_store.py`, `tests/scheduler/test_scheduler.py`, `tests/scheduler/test_tools.py`.
 - **Acceptance Criteria:**
-  - Tasks support deadlines, recurrence advance, and source links (`source_type`/`source_id`).
-  - Automated `7d`/`1d`/`2h` reminders fire once per threshold, defer during quiet hours unless `urgent=True`, and halt under kill switch.
+  - [x] Tasks support deadlines, recurrence advance, and source links (`source_type`/`source_id`).
+  - [x] Automated `7d`/`1d`/`2h` reminders fire once per threshold, defer during quiet hours unless `urgent=True`, and halt under kill switch.
 
 ## F17 — Weekly Free-Slot Map, Today Planner, Grounded Briefing & Evening Check-in
 - **Scope:**
@@ -46,9 +46,9 @@
 - **Files Touched:** `src/openjarvis/agents/{digest_store.py,morning_digest.py,planner.py}`, `src/openjarvis/server/digest_routes.py`, `src/openjarvis/cli/digest_cmd.py`.
 - **Tests:** `tests/agents/test_f17_planner_briefing.py`, `tests/agents/test_digest_store.py`, `tests/agents/test_morning_digest.py`, `tests/server/test_digest_routes.py`, `tests/cli/test_digest_cmd.py`.
 - **Acceptance Criteria:**
-  - `FreeSlot` CRUD + duration-aware Today plan across 3-day fixture week matches source tasks/revisions/slots accurately.
-  - Every daily briefing entry cites an existing source record (`0` fabricated items).
-  - Evening check-in marks outcomes and rolls unfinished tasks forward without duplicates.
+  - [x] `FreeSlot` CRUD + duration-aware Today plan across 3-day fixture week matches source tasks/revisions/slots accurately.
+  - [x] Every daily briefing entry cites an existing source record (`0` fabricated items).
+  - [x] Evening check-in marks outcomes and rolls unfinished tasks forward without duplicates.
 
 ## F18 — DSA Revision Engine (`PRD §6.5`)
 - **Scope:**
@@ -58,5 +58,5 @@
 - **Files Touched:** `src/openjarvis/learning/{dsa_engine.py,__init__.py}`, `src/openjarvis/agents/planner.py`, `src/openjarvis/cli/{dsa_cmd.py,__init__.py}`, `src/openjarvis/server/{dsa_routes.py,app.py}`.
 - **Tests:** `tests/learning/test_f18_dsa_engine.py`, `tests/agents/test_f17_planner_briefing.py`, `tests/security/test_never_list.py`.
 - **Acceptance Criteria:**
-  - Full `DSAProblem` logging, `1/3/7/21`-day spaced revision scheduling, and overdue roll-forward without stacking duplicate reviews.
-  - Weak-pattern ranking, timed debug drills, and weekly hint-free solve-rate calculations verified.
+  - [x] Full `DSAProblem` logging, `1/3/7/21`-day spaced revision scheduling, and overdue roll-forward without stacking duplicate reviews.
+  - [x] Weak-pattern ranking, timed debug drills, and weekly hint-free solve-rate calculations verified.
