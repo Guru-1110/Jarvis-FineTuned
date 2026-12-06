@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Briefcase, FileCheck, ShieldAlert } from 'lucide-react';
+import { Briefcase, CalendarClock, FileCheck, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 
 interface OpportunityItem {
@@ -32,6 +32,47 @@ interface ResumeVersionItem {
   page_count: number;
 }
 
+interface DefenseCheckItem {
+  id: string;
+  subject_type: string;
+  subject_id: string;
+  subject_label: string;
+  status: string;
+  interview_ready: boolean;
+  defense_flag: string;
+}
+
+interface PrepKitItem {
+  id: string;
+  company: string;
+  round_name: string;
+  test_format: string;
+  timing_minutes: number;
+  countdown_label: string;
+  sections: string[];
+}
+
+interface ProgramItem {
+  id: string;
+  name: string;
+  provider: string;
+  status: string;
+  pause_reason: string;
+  resume_at: string | null;
+  next_step: string;
+}
+
+interface WeeklyReview {
+  applications_sent: number;
+  total_opportunities: number;
+  tests_done: number;
+  tests_upcoming: number;
+  dsa_hint_free_rate: number;
+  active_programs: number;
+  paused_programs: number;
+  adjustment_for_next_week: string;
+}
+
 export function CareerPage() {
   const [opportunities, setOpportunities] = useState<OpportunityItem[]>([]);
   const [stages, setStages] = useState<string[]>([]);
@@ -42,15 +83,24 @@ export function CareerPage() {
   const [variant, setVariant] = useState('sde_fullstack');
   const [report, setReport] = useState<MatchGapReport | null>(null);
   const [versions, setVersions] = useState<ResumeVersionItem[]>([]);
+  const [defenseChecks, setDefenseChecks] = useState<DefenseCheckItem[]>([]);
+  const [prepKits, setPrepKits] = useState<PrepKitItem[]>([]);
+  const [programs, setPrograms] = useState<ProgramItem[]>([]);
+  const [progName, setProgName] = useState('');
+  const [weeklyReview, setWeeklyReview] = useState<WeeklyReview | null>(null);
   const [statusMsg, setStatusMsg] = useState('');
   const [confirmApplied, setConfirmApplied] = useState(false);
 
   const loadData = useCallback(async () => {
     try {
-      const [oppRes, stageRes, verRes] = await Promise.all([
+      const [oppRes, stageRes, verRes, defRes, kitRes, progRes, revRes] = await Promise.all([
         apiFetch('/v1/career/opportunities'),
         apiFetch('/v1/career/stages'),
         apiFetch('/v1/career/versions'),
+        apiFetch('/v1/career/defense/status'),
+        apiFetch('/v1/career/prep-kits'),
+        apiFetch('/v1/career/programs'),
+        apiFetch('/v1/career/weekly-review'),
       ]);
       if (oppRes.ok) {
         const d = (await oppRes.json()) as { opportunities?: OpportunityItem[] };
@@ -63,6 +113,22 @@ export function CareerPage() {
       if (verRes.ok) {
         const d = (await verRes.json()) as { versions?: ResumeVersionItem[] };
         setVersions(d.versions ?? []);
+      }
+      if (defRes.ok) {
+        const d = (await defRes.json()) as { checks?: DefenseCheckItem[] };
+        setDefenseChecks(d.checks ?? []);
+      }
+      if (kitRes.ok) {
+        const d = (await kitRes.json()) as { prep_kits?: PrepKitItem[] };
+        setPrepKits(d.prep_kits ?? []);
+      }
+      if (progRes.ok) {
+        const d = (await progRes.json()) as { programs?: ProgramItem[] };
+        setPrograms(d.programs ?? []);
+      }
+      if (revRes.ok) {
+        const d = (await revRes.json()) as { weekly_review?: WeeklyReview };
+        setWeeklyReview(d.weekly_review ?? null);
       }
     } catch {
       setStatusMsg('Career backend offline or unreachable.');
@@ -157,6 +223,22 @@ export function CareerPage() {
     await loadData();
   };
 
+  const handleAddProgram = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!progName.trim()) return;
+    const res = await apiFetch('/v1/career/programs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: progName.trim() }),
+    });
+    if (!res.ok) {
+      setStatusMsg(`Failed to add program (${res.status}).`);
+      return;
+    }
+    setProgName('');
+    await loadData();
+  };
+
   return (
     <div className="flex-1 overflow-y-auto px-6 py-10">
       <div className="max-w-5xl mx-auto space-y-6">
@@ -164,11 +246,11 @@ export function CareerPage() {
           <div className="flex items-center gap-2">
             <Briefcase size={20} style={{ color: 'var(--color-accent)' }} />
             <h1 className="text-lg font-semibold" style={{ color: 'var(--color-text)' }}>
-              Career Tracker & Truthful Resume Tailoring
+              Career Tracker, Resume Tailoring &amp; Interview Defense
             </h1>
           </div>
           <p className="text-sm mt-1" style={{ color: 'var(--color-text-secondary)' }}>
-            Track opportunities across 13 stages, run untrusted JD gap checks (N2), and export N3-verified single-column ATS resumes.
+            Track opportunities across 13 stages, enforce N2/N3/N8 guards, generate prep kits, and run weekly reviews.
           </p>
         </header>
 
@@ -187,7 +269,7 @@ export function CareerPage() {
           style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
         >
           <h2 className="text-sm font-medium" style={{ color: 'var(--color-text)' }}>
-            Add Opportunity
+            Opportunities Pipeline
           </h2>
           <form onSubmit={handleAddOpportunity} className="grid grid-cols-1 md:grid-cols-4 gap-2">
             <input
@@ -325,6 +407,102 @@ export function CareerPage() {
                   {v.version_id} ({v.format}, {v.page_count}p) — sha256:{v.sha256_hash.slice(0, 16)}...
                 </div>
               ))}
+            </div>
+          )}
+        </section>
+
+        <section
+          className="rounded-xl p-4 space-y-3"
+          style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
+        >
+          <h2 className="text-sm font-medium flex items-center gap-2" style={{ color: 'var(--color-text)' }}>
+            <ShieldCheck size={16} /> Interview Defense Checks (N8) &amp; Company Prep Kits
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <div className="space-y-1.5">
+              <div className="font-medium" style={{ color: 'var(--color-text)' }}>
+                Explain-It Defense Status
+              </div>
+              {defenseChecks.length === 0 && (
+                <div style={{ color: 'var(--color-text-tertiary)' }}>No defense checks recorded yet.</div>
+              )}
+              {defenseChecks.map((dc) => (
+                <div
+                  key={dc.id}
+                  className="px-2.5 py-1.5 rounded flex justify-between"
+                  style={{ border: '1px solid var(--color-border)' }}
+                >
+                  <span>{dc.subject_label}</span>
+                  <span style={{ color: dc.status === 'passed' ? 'var(--color-accent)' : 'var(--color-text-tertiary)' }}>
+                    {dc.defense_flag} {dc.interview_ready ? '(ready)' : ''}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="space-y-1.5">
+              <div className="font-medium" style={{ color: 'var(--color-text)' }}>
+                Assessment Prep Kits
+              </div>
+              {prepKits.length === 0 && (
+                <div style={{ color: 'var(--color-text-tertiary)' }}>No prep kits built yet.</div>
+              )}
+              {prepKits.map((pk) => (
+                <div key={pk.id} className="px-2.5 py-1.5 rounded" style={{ border: '1px solid var(--color-border)' }}>
+                  <div className="font-medium">{pk.company} — {pk.round_name || pk.test_format}</div>
+                  <div style={{ color: 'var(--color-text-tertiary)' }}>
+                    {pk.countdown_label} | {pk.timing_minutes}m | {pk.sections.join(', ') || 'General'}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <section
+          className="rounded-xl p-4 space-y-3"
+          style={{ background: 'var(--color-bg-secondary)', border: '1px solid var(--color-border)' }}
+        >
+          <h2 className="text-sm font-medium flex items-center gap-2" style={{ color: 'var(--color-text)' }}>
+            <CalendarClock size={16} /> Programs Tracker &amp; Weekly Review
+          </h2>
+          <form onSubmit={handleAddProgram} className="flex gap-2">
+            <input
+              type="text"
+              placeholder="Program name (e.g., Amazon ML Summer School)"
+              value={progName}
+              onChange={(e) => setProgName(e.target.value)}
+              className="flex-1 px-3 py-1.5 rounded-lg text-xs bg-transparent"
+              style={{ border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+            />
+            <button
+              type="submit"
+              className="px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+              style={{ background: 'var(--color-accent)', color: '#fff' }}
+            >
+              Add Program
+            </button>
+          </form>
+          <div className="space-y-1 text-xs">
+            {programs.map((p) => (
+              <div key={p.id} className="px-2.5 py-1.5 rounded flex justify-between" style={{ border: '1px solid var(--color-border)' }}>
+                <span>{p.name} ({p.status})</span>
+                <span style={{ color: 'var(--color-text-tertiary)' }}>
+                  {p.status === 'paused' ? `Paused: ${p.pause_reason} -> Resume ${p.resume_at}` : p.next_step || 'Active'}
+                </span>
+              </div>
+            ))}
+          </div>
+          {weeklyReview && (
+            <div className="text-xs pt-2 space-y-1" style={{ borderTop: '1px solid var(--color-border)', color: 'var(--color-text-secondary)' }}>
+              <div>
+                Applied: <strong>{weeklyReview.applications_sent}</strong> / {weeklyReview.total_opportunities} | Tests Done:{' '}
+                <strong>{weeklyReview.tests_done}</strong> (Upcoming {weeklyReview.tests_upcoming}) | DSA Hint-Free:{' '}
+                <strong>{weeklyReview.dsa_hint_free_rate}%</strong> | Programs Active/Paused:{' '}
+                <strong>{weeklyReview.active_programs}/{weeklyReview.paused_programs}</strong>
+              </div>
+              <div>
+                <strong>Next-week focus:</strong> {weeklyReview.adjustment_for_next_week}
+              </div>
             </div>
           )}
         </section>

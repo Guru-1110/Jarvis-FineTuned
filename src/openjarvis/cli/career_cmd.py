@@ -15,6 +15,7 @@ from openjarvis.career.faithfulness import FaithfulnessViolationError
 from openjarvis.career.jd_analyzer import JDAnalyzer
 from openjarvis.career.master_resume import BASE_VARIANTS, MasterResumeStore
 from openjarvis.career.prep_kits import PrepKitStore, render_one_page_markdown
+from openjarvis.career.programs import ProgramTrackerStore, build_weekly_review
 from openjarvis.career.tailoring import TailoringEngine
 from openjarvis.career.tracker import PIPELINE_STAGES, CareerTrackerStore
 from openjarvis.learning.dsa_engine import DSAEngine
@@ -43,6 +44,10 @@ def _open_prep_kits() -> PrepKitStore:
 
 def _open_dsa() -> DSAEngine:
     return DSAEngine()
+
+
+def _open_programs() -> ProgramTrackerStore:
+    return ProgramTrackerStore()
 
 
 def _open_tailoring() -> TailoringEngine:
@@ -606,3 +611,110 @@ def career_prep_show(kit_id: str) -> None:
         click.echo(render_one_page_markdown(kit))
     finally:
         kits.close()
+
+
+@career.command("program-add")
+@click.argument("name")
+@click.option("--provider", default="")
+@click.option("--category", default="program")
+@click.option("--status", default="active")
+@click.option("--deadline", "deadline_at", default=None)
+@click.option("--next-step", default="")
+@click.option("--link", default="")
+def career_program_add(
+    name: str,
+    provider: str,
+    category: str,
+    status: str,
+    deadline_at: Optional[str],
+    next_step: str,
+    link: str,
+) -> None:
+    """Track a skilling program, fellowship, or hackathon."""
+    store = _open_programs()
+    try:
+        prog = store.add_program(
+            name,
+            provider=provider,
+            category=category,
+            status=status,
+            deadline_at=deadline_at,
+            next_step=next_step,
+            link=link,
+        )
+        click.echo(json.dumps(prog.to_dict(), indent=2))
+    except (SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+
+
+@career.command("program-list")
+@click.option("--status", default=None)
+def career_program_list(status: Optional[str]) -> None:
+    """List tracked programs."""
+    store = _open_programs()
+    try:
+        progs = store.list_programs(status=status)
+        click.echo(json.dumps([p.to_dict() for p in progs], indent=2))
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+
+
+@career.command("program-pause")
+@click.argument("prog_id")
+@click.option("--reason", "pause_reason", required=True)
+@click.option("--resume-at", required=True)
+def career_program_pause(prog_id: str, pause_reason: str, resume_at: str) -> None:
+    """Pause a program with mandatory reason and scheduled resume reminder."""
+    store = _open_programs()
+    try:
+        prog = store.pause_program(
+            prog_id, pause_reason=pause_reason, resume_at=resume_at
+        )
+        click.echo(json.dumps(prog.to_dict(), indent=2))
+    except (KeyError, SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+
+
+@career.command("program-resume")
+@click.argument("prog_id")
+@click.option("--next-step", default=None)
+def career_program_resume(prog_id: str, next_step: Optional[str]) -> None:
+    """Resume a paused program cleanly."""
+    store = _open_programs()
+    try:
+        prog = store.resume_program(prog_id, next_step=next_step)
+        click.echo(json.dumps(prog.to_dict(), indent=2))
+    except (KeyError, SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+
+
+@career.command("weekly-review")
+@click.option("--date", "as_of", default=None)
+def career_weekly_review(as_of: Optional[str]) -> None:
+    """Print grounded weekly career, DSA, defense, and programs review."""
+    tracker = _open_tracker()
+    dsa = _open_dsa()
+    defense = _open_defense()
+    progs = _open_programs()
+    try:
+        rev = build_weekly_review(
+            as_of=as_of,
+            tracker=tracker,
+            dsa_engine=dsa,
+            defense_store=defense,
+            program_store=progs,
+        )
+        click.echo(json.dumps(rev.to_dict(), indent=2))
+    finally:
+        tracker.close()
+        dsa.close()
+        defense.close()
+        progs.close()

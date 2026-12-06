@@ -13,6 +13,7 @@ from openjarvis.career.faithfulness import FaithfulnessViolationError
 from openjarvis.career.jd_analyzer import JDAnalyzer
 from openjarvis.career.master_resume import BASE_VARIANTS, MasterResumeStore
 from openjarvis.career.prep_kits import PrepKitStore, render_one_page_markdown
+from openjarvis.career.programs import ProgramTrackerStore, build_weekly_review
 from openjarvis.career.tailoring import TailoringEngine
 from openjarvis.career.tracker import PIPELINE_STAGES, CareerTrackerStore
 from openjarvis.learning.dsa_engine import DSAEngine
@@ -174,6 +175,29 @@ class PrepKitLinkRequest(BaseModel):
     url: str
 
 
+class ProgramCreateRequest(BaseModel):
+    name: str
+    provider: str = ""
+    category: str = "program"
+    status: str = "active"
+    deadline_at: Optional[str] = None
+    next_step: str = ""
+    pause_reason: str = ""
+    resume_at: Optional[str] = None
+    link: str = ""
+    notes: str = ""
+
+
+class ProgramPauseRequest(BaseModel):
+    pause_reason: str
+    resume_at: str
+
+
+class ProgramResumeRequest(BaseModel):
+    next_step: Optional[str] = None
+    status: str = "active"
+
+
 def _open_tracker(request: Request) -> CareerTrackerStore:
     from openjarvis.core.paths import get_config_dir
 
@@ -209,6 +233,23 @@ def _open_dsa(request: Request) -> DSAEngine:
         get_config_dir() / "dsa.db"
     )
     return DSAEngine(db_path=db_path)
+
+
+def _open_programs(request: Request) -> ProgramTrackerStore:
+    from openjarvis.core.paths import get_config_dir
+
+    db_path = getattr(request.app.state, "career_db_path", None) or str(
+        get_config_dir() / "career.db"
+    )
+    sched_db = getattr(request.app.state, "scheduler_db_path", None)
+    audit = getattr(request.app.state, "audit_logger", None)
+    ks = getattr(request.app.state, "kill_switch", None)
+    return ProgramTrackerStore(
+        db_path=db_path,
+        scheduler_db_path=sched_db,
+        audit_logger=audit,
+        kill_switch=ks,
+    )
 
 
 def _open_master(request: Request) -> MasterResumeStore:
@@ -883,3 +924,93 @@ def get_prep_kit_markdown(kit_id: str, request: Request):
         return {"markdown": render_one_page_markdown(kit)}
     finally:
         kits.close()
+
+
+@career_router.post("/programs")
+def add_program(req: ProgramCreateRequest, request: Request):
+    _ensure_not_killed(request)
+    progs = _open_programs(request)
+    try:
+        prog = progs.add_program(**req.model_dump())
+        return {"program": prog.to_dict()}
+    except SecurityBlockError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        progs.close()
+
+
+@career_router.get("/programs")
+def list_programs(request: Request, status: Optional[str] = None):
+    progs = _open_programs(request)
+    try:
+        items = progs.list_programs(status=status)
+        return {"programs": [p.to_dict() for p in items]}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        progs.close()
+
+
+@career_router.post("/programs/{prog_id}/pause")
+def pause_program(prog_id: str, req: ProgramPauseRequest, request: Request):
+    _ensure_not_killed(request)
+    progs = _open_programs(request)
+    try:
+        prog = progs.pause_program(
+            prog_id, pause_reason=req.pause_reason, resume_at=req.resume_at
+        )
+        return {"program": prog.to_dict()}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except SecurityBlockError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        progs.close()
+
+
+@career_router.post("/programs/{prog_id}/resume")
+def resume_program(prog_id: str, req: ProgramResumeRequest, request: Request):
+    _ensure_not_killed(request)
+    progs = _open_programs(request)
+    try:
+        prog = progs.resume_program(prog_id, next_step=req.next_step, status=req.status)
+        return {"program": prog.to_dict()}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except SecurityBlockError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        progs.close()
+
+
+@career_router.get("/weekly-review")
+def get_weekly_review(
+    request: Request, as_of: Optional[str] = None, window_days: int = 7
+):
+    tracker = _open_tracker(request)
+    dsa = _open_dsa(request)
+    defense = _open_defense(request)
+    progs = _open_programs(request)
+    try:
+        rev = build_weekly_review(
+            as_of=as_of,
+            tracker=tracker,
+            dsa_engine=dsa,
+            defense_store=defense,
+            program_store=progs,
+            window_days=window_days,
+        )
+        return {"weekly_review": rev.to_dict()}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        tracker.close()
+        dsa.close()
+        defense.close()
+        progs.close()
