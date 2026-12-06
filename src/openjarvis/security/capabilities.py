@@ -393,6 +393,7 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "browser_screenshot": [Capability.NETWORK_FETCH],
     "browser_type": [Capability.NETWORK_FETCH],
     "calculator": [],
+    "career_defense": [Capability.MEMORY_READ, Capability.MEMORY_WRITE],
     "career_list": [Capability.MEMORY_READ],
     "career_track": [Capability.MEMORY_WRITE, Capability.SCHEDULE_CREATE],
     "calendar_search": [Capability.FILE_READ],

@@ -96,6 +96,7 @@ class TailoredResumeDraft:
     sections: List[Dict[str, Any]] = field(default_factory=list)
     diffs: List[TailoredDiffEntry] = field(default_factory=list)
     companion_drafts: Dict[str, str] = field(default_factory=dict)
+    defense_summary: Dict[str, Any] = field(default_factory=dict)
     created_at: str = ""
     updated_at: str = ""
 
@@ -110,6 +111,7 @@ class TailoredResumeDraft:
             "sections": list(self.sections),
             "diffs": [d.to_dict() for d in self.diffs],
             "companion_drafts": dict(self.companion_drafts),
+            "defense_summary": dict(self.defense_summary),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
@@ -127,6 +129,7 @@ class TailoredResumeDraft:
             sections=list(payload.get("sections") or []),
             diffs=[TailoredDiffEntry.from_dict(d) for d in payload.get("diffs") or []],
             companion_drafts=dict(payload.get("companion_drafts") or {}),
+            defense_summary=dict(payload.get("defense_summary") or {}),
             created_at=str(row["created_at"] or ""),
             updated_at=str(row["updated_at"] or ""),
         )
@@ -228,6 +231,7 @@ class TailoringEngine:
         base_variant: str = "sde_fullstack",
         opportunity_id: str = "",
         company_name: Optional[str] = None,
+        defense_store: Optional[Any] = None,
     ) -> TailoredResumeDraft:
         """Select, reorder, and conservatively rephrase ONLY verified items."""
         self._ensure_not_killed("create_tailored_draft")
@@ -370,6 +374,11 @@ class TailoringEngine:
 
         draft_id = f"drf_{uuid.uuid4().hex[:12]}"
         now_iso = datetime.now(timezone.utc).isoformat()
+        def_summary: Dict[str, Any] = {}
+        if defense_store is not None and hasattr(
+            defense_store, "annotate_resume_sections"
+        ):
+            def_summary = defense_store.annotate_resume_sections(sections, all_skills)
         draft = TailoredResumeDraft(
             id=draft_id,
             jd_id=jd.id,
@@ -380,6 +389,7 @@ class TailoringEngine:
             sections=sections,
             diffs=diffs,
             companion_drafts={},
+            defense_summary=def_summary,
             created_at=now_iso,
             updated_at=now_iso,
         )

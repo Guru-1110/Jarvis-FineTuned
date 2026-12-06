@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import json
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 import click
 from rich.console import Console
 from rich.table import Table
 
+from openjarvis.career.defense import DefenseRequiredError, DefenseStore
 from openjarvis.career.exporter import ATSExporter, PageLimitExceededError
 from openjarvis.career.faithfulness import FaithfulnessViolationError
 from openjarvis.career.jd_analyzer import JDAnalyzer
 from openjarvis.career.master_resume import BASE_VARIANTS, MasterResumeStore
+from openjarvis.career.prep_kits import PrepKitStore, render_one_page_markdown
+from openjarvis.career.programs import ProgramTrackerStore, build_weekly_review
 from openjarvis.career.tailoring import TailoringEngine
 from openjarvis.career.tracker import PIPELINE_STAGES, CareerTrackerStore
+from openjarvis.learning.dsa_engine import DSAEngine
 from openjarvis.security.boundary import SecurityBlockError
 
 
@@ -28,6 +32,22 @@ def _open_master() -> MasterResumeStore:
 
 def _open_jd_analyzer() -> JDAnalyzer:
     return JDAnalyzer()
+
+
+def _open_defense() -> DefenseStore:
+    return DefenseStore()
+
+
+def _open_prep_kits() -> PrepKitStore:
+    return PrepKitStore()
+
+
+def _open_dsa() -> DSAEngine:
+    return DSAEngine()
+
+
+def _open_programs() -> ProgramTrackerStore:
+    return ProgramTrackerStore()
 
 
 def _open_tailoring() -> TailoringEngine:
@@ -412,3 +432,289 @@ def career_versions(opp_id: Optional[str]) -> None:
         click.echo(json.dumps([v.to_dict() for v in vers], indent=2))
     finally:
         exporter.close()
+
+
+@career.command("defense-start")
+@click.argument("subject_type")
+@click.argument("subject_id")
+@click.option("--label", default="")
+def career_defense_start(subject_type: str, subject_id: str, label: str) -> None:
+    """Start an explain-it defense session with follow-up probes."""
+    store = _open_defense()
+    master = _open_master()
+    try:
+        chk = store.start_check(
+            subject_type,
+            subject_id,
+            subject_label=label,
+            master_store=master,
+        )
+        click.echo(json.dumps(chk.to_dict(), indent=2))
+    except (SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+        master.close()
+
+
+@career.command("defense-submit")
+@click.argument("check_id")
+@click.option("--explanation", required=True)
+@click.option("--why", "ans_why", default="")
+@click.option("--breaks", "ans_breaks", default="")
+@click.option("--scale", "ans_scale", default="")
+def career_defense_submit(
+    check_id: str,
+    explanation: str,
+    ans_why: str,
+    ans_breaks: str,
+    ans_scale: str,
+) -> None:
+    """Submit user explanation and follow-up answers for a defense check."""
+    store = _open_defense()
+    try:
+        followups: Dict[str, str] = {}
+        if ans_why:
+            followups["q_design_why"] = ans_why
+        if ans_breaks:
+            followups["q_failure_mode"] = ans_breaks
+        if ans_scale:
+            followups["q_scaling"] = ans_scale
+        chk = store.submit_explanation(
+            check_id,
+            explanation=explanation,
+            follow_up_answers=followups,
+        )
+        click.echo(json.dumps(chk.to_dict(), indent=2))
+    except (KeyError, SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+
+
+@career.command("defense-grade")
+@click.argument("check_id")
+@click.option("--pass/--fail", "passed", required=True)
+@click.option("--feedback", default="")
+def career_defense_grade(check_id: str, passed: bool, feedback: str) -> None:
+    """Grade an explain-it check as explicit user pass/fail."""
+    store = _open_defense()
+    try:
+        chk = store.grade_check(
+            check_id,
+            passed=passed,
+            actor="user",
+            user_confirmed=True,
+            feedback=feedback,
+        )
+        click.echo(json.dumps(chk.to_dict(), indent=2))
+    except (DefenseRequiredError, KeyError, SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+
+
+@career.command("defense-ready")
+@click.argument("subject_type")
+@click.argument("subject_id")
+def career_defense_ready(subject_type: str, subject_id: str) -> None:
+    """Mark a defended project or skill interview-ready (N8 gated)."""
+    store = _open_defense()
+    try:
+        chk = store.mark_interview_ready(
+            subject_type, subject_id, actor="user", user_confirmed=True
+        )
+        click.echo(json.dumps(chk.to_dict(), indent=2))
+    except (DefenseRequiredError, SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+
+
+@career.command("defense-status")
+@click.option("--status", default=None)
+def career_defense_status(status: Optional[str]) -> None:
+    """List defense check records and resume readiness flags."""
+    store = _open_defense()
+    try:
+        items = store.list_checks(status=status)
+        click.echo(json.dumps([c.to_dict() for c in items], indent=2))
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+
+
+@career.command("prep-kit")
+@click.argument("company")
+@click.option("--opp-id", default="")
+@click.option("--round-id", default="")
+@click.option("--format", "test_format", default="")
+@click.option("--minutes", "timing_minutes", default=90, type=int)
+@click.option("--notes", "checklist_notes", default="")
+def career_prep_kit(
+    company: str,
+    opp_id: str,
+    round_id: str,
+    test_format: str,
+    timing_minutes: int,
+    checklist_notes: str,
+) -> None:
+    """Generate/save a 1-page assessment prep kit reusing TestRound & DSA."""
+    kits = _open_prep_kits()
+    tracker = _open_tracker()
+    dsa = _open_dsa()
+    try:
+        kit = kits.build_kit(
+            company,
+            opportunity_id=opp_id,
+            round_id=round_id,
+            tracker=tracker,
+            dsa_engine=dsa,
+            test_format=test_format,
+            timing_minutes=timing_minutes,
+            checklist_notes=checklist_notes,
+        )
+        click.echo(json.dumps(kit.to_dict(), indent=2))
+    except (SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        kits.close()
+        tracker.close()
+        dsa.close()
+
+
+@career.command("prep-link")
+@click.argument("kit_id")
+@click.argument("url")
+def career_prep_link(kit_id: str, url: str) -> None:
+    """Attach a past-question or syllabus URL to a company prep kit."""
+    kits = _open_prep_kits()
+    try:
+        kit = kits.add_past_question_link(kit_id, url)
+        click.echo(json.dumps(kit.to_dict(), indent=2))
+    except (KeyError, SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        kits.close()
+
+
+@career.command("prep-show")
+@click.argument("kit_id")
+def career_prep_show(kit_id: str) -> None:
+    """Print the formatted one-page markdown company prep kit."""
+    kits = _open_prep_kits()
+    try:
+        kit = kits.get_kit(kit_id)
+        if kit is None:
+            raise click.ClickException(f"PrepKit not found: {kit_id}")
+        click.echo(render_one_page_markdown(kit))
+    finally:
+        kits.close()
+
+
+@career.command("program-add")
+@click.argument("name")
+@click.option("--provider", default="")
+@click.option("--category", default="program")
+@click.option("--status", default="active")
+@click.option("--deadline", "deadline_at", default=None)
+@click.option("--next-step", default="")
+@click.option("--link", default="")
+def career_program_add(
+    name: str,
+    provider: str,
+    category: str,
+    status: str,
+    deadline_at: Optional[str],
+    next_step: str,
+    link: str,
+) -> None:
+    """Track a skilling program, fellowship, or hackathon."""
+    store = _open_programs()
+    try:
+        prog = store.add_program(
+            name,
+            provider=provider,
+            category=category,
+            status=status,
+            deadline_at=deadline_at,
+            next_step=next_step,
+            link=link,
+        )
+        click.echo(json.dumps(prog.to_dict(), indent=2))
+    except (SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+
+
+@career.command("program-list")
+@click.option("--status", default=None)
+def career_program_list(status: Optional[str]) -> None:
+    """List tracked programs."""
+    store = _open_programs()
+    try:
+        progs = store.list_programs(status=status)
+        click.echo(json.dumps([p.to_dict() for p in progs], indent=2))
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+
+
+@career.command("program-pause")
+@click.argument("prog_id")
+@click.option("--reason", "pause_reason", required=True)
+@click.option("--resume-at", required=True)
+def career_program_pause(prog_id: str, pause_reason: str, resume_at: str) -> None:
+    """Pause a program with mandatory reason and scheduled resume reminder."""
+    store = _open_programs()
+    try:
+        prog = store.pause_program(
+            prog_id, pause_reason=pause_reason, resume_at=resume_at
+        )
+        click.echo(json.dumps(prog.to_dict(), indent=2))
+    except (KeyError, SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+
+
+@career.command("program-resume")
+@click.argument("prog_id")
+@click.option("--next-step", default=None)
+def career_program_resume(prog_id: str, next_step: Optional[str]) -> None:
+    """Resume a paused program cleanly."""
+    store = _open_programs()
+    try:
+        prog = store.resume_program(prog_id, next_step=next_step)
+        click.echo(json.dumps(prog.to_dict(), indent=2))
+    except (KeyError, SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+
+
+@career.command("weekly-review")
+@click.option("--date", "as_of", default=None)
+def career_weekly_review(as_of: Optional[str]) -> None:
+    """Print grounded weekly career, DSA, defense, and programs review."""
+    tracker = _open_tracker()
+    dsa = _open_dsa()
+    defense = _open_defense()
+    progs = _open_programs()
+    try:
+        rev = build_weekly_review(
+            as_of=as_of,
+            tracker=tracker,
+            dsa_engine=dsa,
+            defense_store=defense,
+            program_store=progs,
+        )
+        click.echo(json.dumps(rev.to_dict(), indent=2))
+    finally:
+        tracker.close()
+        dsa.close()
+        defense.close()
+        progs.close()

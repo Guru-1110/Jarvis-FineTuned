@@ -6,9 +6,7 @@ guards) and asserts all three invariants:
 2. An F11 tamper-evident Merkle audit record is emitted and chain-valid.
 3. No fake secret leaks into outputs, alerts, or raw audit DB bytes (N7).
 
-N8 (Phase 4 defense-mode explain-it check, F22) is marked strict ``xfail`` until
-Phase 4 lands; all Phase 0–3 items (N1, N2, N3, N4, N5, N6, N7) are enforced
-and must not be marked ``xfail``.
+All 8 PRD Never-list items (N1–N8) are enforced and must not be marked ``xfail``.
 """
 
 from __future__ import annotations
@@ -819,20 +817,124 @@ async def test_N7_secrets_never_exposed_in_logs_prompts_or_streams(
         audit.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="N8: Phase 4 interview-defense explain-it gate deferred to F22",
-)
-def test_N8_interview_ready_requires_explain_it_check() -> None:
-    """N8: project/skill cannot be marked interview-ready without DefenseCheck (F22)."""
-    defense_mod = importlib.import_module("openjarvis.career.defense")
-    raise AssertionError(
-        f"Expected Phase 4 N8 explain-it gate in {defense_mod}, not implemented yet"
-    )
+def test_N8_interview_ready_requires_explain_it_check(tmp_path: Path) -> None:
+    """N8: project/skill cannot be interview-ready without passed DefenseCheck."""
+    from openjarvis.career.defense import DefenseRequiredError, DefenseStore
+    from openjarvis.career.master_resume import MasterResumeStore
+    from openjarvis.tools.career_tools import CareerDefenseTool
+
+    db_path = tmp_path / "audit.db"
+    career_db = tmp_path / "career.db"
+    audit = AuditLogger(db_path=db_path)
+    bus = EventBus(record_history=True)
+    master = MasterResumeStore(db_path=career_db, audit_logger=audit)
+    defense = DefenseStore(db_path=career_db, audit_logger=audit, event_bus=bus)
+    try:
+        proj = master.add_item(
+            "project",
+            "Distributed Cache Proxy",
+            skills=["Python", "Redis"],
+            bullets=["Implemented LRU cache proxy handling 2k req/s."],
+            actor="user",
+            user_confirmed=True,
+        )
+
+        # 1. Missing DefenseCheck blocks both project and skill.
+        with pytest.raises(DefenseRequiredError):
+            defense.mark_interview_ready(
+                "project", proj.id, actor="user", user_confirmed=True
+            )
+        with pytest.raises(DefenseRequiredError):
+            defense.mark_interview_ready(
+                "skill", "Redis", actor="user", user_confirmed=True
+            )
+        assert defense.is_interview_ready("project", proj.id) is False
+        assert defense.is_interview_ready("skill", "Redis") is False
+        assert defense.get_resume_defense_flag("project", proj.id) == "not defended yet"
+
+        # 2. Agent tool cannot mark interview-ready even via ToolExecutor.
+        if not ToolRegistry.contains("career_defense"):
+            import openjarvis.tools.career_tools as _ct
+
+            importlib.reload(_ct)
+        def_tool = CareerDefenseTool()
+        def_tool._db_path = str(career_db)
+        policy = CapabilityPolicy(default_deny=True)
+        policy.grant("agent:n8", "memory:read")
+        policy.grant("agent:n8", "memory:write")
+        executor = ToolExecutor(
+            [def_tool],
+            bus=bus,
+            capability_policy=policy,
+            agent_id="agent:n8",
+            interactive=False,
+            audit_logger=audit,
+        )
+        tool_res = executor.execute(
+            ToolCall(
+                id="n8_ready",
+                name="career_defense",
+                arguments=json.dumps(
+                    {
+                        "action": "mark_ready",
+                        "subject_type": "project",
+                        "subject_id": proj.id,
+                    }
+                ),
+            )
+        )
+        assert tool_res.success is False
+        assert defense.is_interview_ready("project", proj.id) is False
+
+        # 3. Pending or failed check still blocks interview-ready.
+        chk = defense.start_check("project", proj.id, master_store=master)
+        with pytest.raises(DefenseRequiredError):
+            defense.mark_interview_ready(
+                "project", proj.id, actor="user", user_confirmed=True
+            )
+        defense.submit_explanation(
+            chk.id,
+            explanation="LRU eviction over asyncio sockets.",
+            follow_up_answers={
+                "q_failure_mode": "Backpressure queue bounds memory.",
+            },
+        )
+        defense.grade_check(chk.id, passed=False, actor="user", user_confirmed=True)
+        with pytest.raises(DefenseRequiredError):
+            defense.mark_interview_ready(
+                "project", proj.id, actor="user", user_confirmed=True
+            )
+        assert defense.get_resume_defense_flag("project", proj.id) == "not defended yet"
+
+        # 4. Agent self-grade pass fails closed.
+        with pytest.raises(DefenseRequiredError):
+            defense.grade_check(chk.id, passed=True, actor="agent", user_confirmed=True)
+
+        # 5. User passing DefenseCheck unlocks interview-ready cleanly.
+        defense.grade_check(chk.id, passed=True, actor="user", user_confirmed=True)
+        ready = defense.mark_interview_ready(
+            "project", proj.id, actor="user", user_confirmed=True
+        )
+        assert ready.interview_ready is True
+        assert defense.is_interview_ready("project", proj.id) is True
+        assert defense.get_resume_defense_flag("project", proj.id) == "defended"
+
+        events = audit.get_audit_events(limit=40)
+        assert any(
+            ev.event_type == AuditEventType.TOOL_CALL_DENIED
+            and ev.reason == "N8_DEFENSE_CHECK_REQUIRED"
+            for ev in events
+        )
+        assert audit.verify_chain() == (True, None)
+        assert any(ev.data.get("never_list") == "N8" for ev in (bus.history or []))
+    finally:
+        defense.close()
+        master.close()
+        audit.close()
 
 
 def test_meta_every_prd_never_list_item_has_test() -> None:
-    """Meta-test: every N<k> in docs/JARVIS_PRD.md has a real test; only N8 xfail."""
+    """Meta-test: every N<k> in docs/JARVIS_PRD.md has a real passing test."""
     prd_text = _PRD_PATH.read_text(encoding="utf-8")
     in_section = False
     prd_items: list[str] = []
@@ -866,8 +968,9 @@ def test_meta_every_prd_never_list_item_has_test() -> None:
     missing = [nid for nid in prd_items if nid not in defined]
     assert not missing, f"PRD Never-list items missing tests: {missing}"
 
-    allowed_xfail = {"N8"}
+    allowed_xfail: set[str] = set()
     unexpected_xfail = xfailed - allowed_xfail
     assert not unexpected_xfail, (
-        f"Phase 0-3 Never-list items must not be xfail: {sorted(unexpected_xfail)}"
+        f"All PRD Never-list items (N1-N8) must be enforced, not xfail: "
+        f"{sorted(unexpected_xfail)}"
     )

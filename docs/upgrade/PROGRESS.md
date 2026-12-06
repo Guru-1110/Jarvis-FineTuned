@@ -1,7 +1,7 @@
 # OpenJarvis Upgrade Progress & Persistent Project Map
 
 > **Goal:** Upgrade OpenJarvis in place to satisfy [docs/JARVIS_PRD.md](../JARVIS_PRD.md) (v4.0) and [UPGRADE_PLAN.md](../../UPGRADE_PLAN.md), enforcing security in code (fail-closed) at every chokepoint.
-> **Last updated:** 2026-12-06 (branch `phase-3`, after F19–F21 & full-suite verify `76b59c36`).
+> **Last updated:** 2026-12-06 (branch `phase-4`, after F22–F24 & full-suite verify `d6713152`).
 
 ---
 
@@ -16,7 +16,7 @@
 | **N5** | Never expand its own permissions or edit security policy or its own code | `security/file_policy.py`, `security/capabilities.py` (irreversible lock at startup + active runtime scopes), `tools/_stubs.py`, `agents/_stubs.py`, direct tool guards | `test_n5_no_self_modification.py`, `test_never_list.py` (`test_N5_*`) | Enforced |
 | **N6** | Never send Local-only data to a cloud model | `security/boundary.py` (`enforce_cloud_egress`), `security/data_boundary_audit.py`, `server/cloud_router.py`, `engine/cloud.py`, `server/routes.py`, `security/guardrails.py` | `test_data_boundary_audit.py` (3 vendor-name baseline fails), `test_n6_local_only_cloud_block.py`, `test_never_list.py` (`test_N6_*`) | Enforced |
 | **N7** | Never expose secrets in logs, prompts or outputs | `security/credential_stripper.py`, `security/audit.py`, `security/types.py`, `security/guardrails.py` (`StreamingRedactor`), `server/cloud_router.py` | `test_f11_audit_logging.py`, `test_guardrails.py`, `test_n7_streaming_redaction.py`, `test_never_list.py` (`test_N7_*`) | Enforced |
-| **N8** | Never mark a project or skill as "interview-ready" unless you passed its explain-it check | Phase 4 DefenseCheck gate | `test_never_list.py` (`test_N8_*`, strict `xfail`) | Planned (Phase 4) |
+| **N8** | Never mark a project or skill as "interview-ready" unless you passed its explain-it check | `career/defense.py` (`DefenseStore`), `career/tailoring.py`, `tools/career_tools.py` (`career_defense`), `server/career_routes.py`, `cli/career_cmd.py` | `test_f22_defense_mode.py`, `test_never_list.py` (`test_N8_interview_ready_requires_explain_it_check`) | Enforced |
 
 ---
 
@@ -28,7 +28,7 @@
 | **Phase 1** | Approval Engine v2, Merkle Audit Log, Kill Switch, Capability Separation, Never-list Fixes & Suite (`F10`–`F14`, `A1`–`A5`) | `phase-1` -> `main` (`403cc2fb`) | Done |
 | **Phase 2** | Memory provenance, Tasks & deadlines, Reminders & quiet hours, Daily briefing + Free-slot planner, DSA revision engine (`F15`–`F18`) | `phase-2` | Done (`F15`–`F18` complete; Gate 2 report in `PHASE2_REPORT.md`) |
 | **Phase 3** | Career Core MVP: Opportunity & Test/Round tracker, Master Resume store, JD analysis & tailoring, Faithfulness gate, ATS DOCX/PDF export (`F19`–`F21`) | `phase-3` | Done (`F19`–`F21` + `N3` complete; Gate 3 report in `PHASE3_REPORT.md`) |
-| **Phase 4** | Interview-defense mode (`N8`), Company assessment prep kits, Programs tracker (`F22`–`F24`) | `phase-4` (future) | Todo |
+| **Phase 4** | Interview-defense mode (`N8`), Company assessment prep kits, Programs tracker & Weekly Review (`F22`–`F24`) | `phase-4` | Done (`F22`–`F24` + `N8` complete; 8/8 Never-list enforced; Gate 4 report in `PHASE4_REPORT.md`) |
 | **Phase 5** | Email (Gmail read-only replacing `gmail.modify`, categorization, draft-only) & Calendar (read + conflict detection, approved writes) (`F25`–`F26`) | `phase-5` (future) | Todo |
 | **Phase 6** | Discovery (sanctioned sources), Semantic search, GitHub assistant, Learning/AI tutor, Automations, Doc/Installer hygiene & Security Demo (`F27`–`F30`) | `phase-6` (future) | Todo |
 
@@ -93,9 +93,9 @@
 
 | ID | Feature | Status | Commit Hash | Acceptance Criteria |
 |---|---|---|---|---|
-| **F22** | Interview-defense explain-it mode (`N8`, `PRD §7`) | Todo | — | Interactive `DefenseCheck` flow probing user explanations + follow-ups per project/resume item; pass/fail user grading persisted; resume export/flag marks unpassed items `"not defended yet"`; enforces `N8` in automated tests. |
-| **F23** | Company assessment prep kits (`PRD §7`) | Todo | — | One-page prep kit view per company reusing `TestRound` records (format, sections, timing, user links, weak DSA patterns, countdown). |
-| **F24** | Programs tracker (`PRD §7`) | Todo | — | `Program` CRUD with status, deadline, next step, explicit pause reason, and scheduled resume date integrated into weekly review / reminders. |
+| **F22** | Interview-defense explain-it mode (`N8`, `PRD §7`) | **Done** | `9a50ae3a` | `DefenseStore` (`career/defense.py`): SQLite explain-it checks probing `overview`/`design_why`/`failure_mode`/`scaling` follow-ups; fails closed if agent tries self-grading or empty explanation; `mark_interview_ready()` blocks unpassed/failed projects & skills (`N8`) with F11 Merkle audit & `SECURITY_ALERT`; `TailoringEngine` annotates unpassed items `"not defended yet"`; `career_defense` tool (`tools/career_tools.py`, `DEFAULT_TOOL_CAPABILITIES`, `taint.py`), CLI & `/v1/career/defense/*`; resolved `test_N8_interview_ready_requires_explain_it_check` (`test_never_list.py` `9 passed, 0 xfailed`). |
+| **F23** | Company assessment prep kits (`PRD §7`) | **Done** | `196c24c0` | `PrepKitStore` (`career/prep_kits.py`): 1-page per-company prep sheets reusing `CareerTrackerStore` `TestRound` sections/mode/syllabus link, `DSAEngine.weak_patterns()`, deterministic countdowns, scheme+SSRF-validated reference links, Markdown summary (`render_one_page_markdown`), CLI (`prep-kit`/`prep-link`/`prep-show`) & `/v1/career/prep-kits*`; tested in `tests/career/test_f23_prep_kits.py` (`2 passed`). |
+| **F24** | Programs tracker & weekly review (`PRD §7`) | **Done** | `d6713152` | `ProgramTrackerStore` & `build_weekly_review()` (`career/programs.py`): CRUD for fellowships/courses/hackathons, mandatory `pause_reason` + `resume_at` with automatic F16 deadline/resume reminder tasks, grounded weekly review metrics across opportunities/tests/`DSAEngine` hint-free rate/`DefenseStore`/programs + actionable next-week adjustment, CLI (`program-*`/`weekly-review`), `/v1/career/{programs,weekly-review}`, and `CareerPage.tsx` Phase 4 sections; tested in `tests/career/test_f24_programs_weekly_review.py` (`2 passed`). |
 
 ---
 
@@ -133,3 +133,9 @@
 2. **Built-in Career tools placement (`tools/career_tools.py`):** Registered `career_list` and `career_track` inside `src/openjarvis/tools/career_tools.py` and `DEFAULT_TOOL_CAPABILITIES` (with F13 taint gating) so `tests/security/test_capabilities.py::test_every_registered_builtin_has_an_explicit_inventory_entry` matches identically without modifying security test discovery paths.
 3. **Isolated scheduler coupling & plural section mapping:** `CareerTrackerStore` places coupled `scheduler.db` beside `career.db` when instantiated without an explicit `TaskScheduler`, preventing test cross-talk with `~/.openjarvis`; `TailoringEngine` and `ATSExporter` map plural section headings (`projects`, `achievements`, `certifications`, `experiences`) to singular `MasterResumeItem.item_type` keys and append any extra verified item types instead of skipping unmapped items.
 4. **Frontend UI (`CareerPage.tsx`) offline build scope:** Added React UI page/route/sidebar wiring aligned with `/v1/career/*`; TypeScript/Vitest compile remains deferred (`phase3_deferred.md`) while `frontend/node_modules` is absent offline.
+
+### Phase 4 (`F22`–`F24`)
+1. **`EventBus.publish(event_type, data)` contract:** Fixed `EventBus.publish` invocation across `career/defense.py` (`N8`) and `career/faithfulness.py` (`N3`) to pass `(EventType.SECURITY_ALERT, dict)` rather than an `Event(...)` wrapper, ensuring live `EventBus` subscriber and history delivery alongside F11 Merkle persistence.
+2. **Prep-kit reference link URL validation without live DNS dependency:** Validated `PrepKit` past-question links against `http`/`https` schemes, `is_private_ip()`, and blocked local/cloud-metadata hostnames cleanly offline while keeping live-fetch URL ingestion (`jd_analyzer.py`) strictly gated behind full `check_ssrf()` resolution.
+3. **`DSAEngine.weekly_hint_free_rate` return dict adaptation:** `build_weekly_review()` consumes `hint_free_percent` from `DSAEngine.weekly_hint_free_rate()`, while handling numeric mocks cleanly too.
+4. **Never-list suite completion (`N1`–`N8` 100% enforced):** Resolved `test_N8_interview_ready_requires_explain_it_check` in `tests/security/test_never_list.py` and tightened `allowed_xfail = set()` in the PRD meta-test (`9 passed, 0 xfailed`).
