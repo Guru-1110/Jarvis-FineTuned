@@ -120,6 +120,7 @@ _STRIPPED_TOOL_NAMES_WHEN_TAINTED: FrozenSet[str] = frozenset(
         "memory_manage",
         "kg_add_entity",
         "kg_add_relation",
+        "career_track",
         "schedule_task",
         "cancel_scheduled_task",
         "pause_scheduled_task",
@@ -135,6 +136,7 @@ _STRIPPED_TOOL_NAMES_WHEN_TAINTED: FrozenSet[str] = frozenset(
 _SAFE_READ_TOOL_NAMES: FrozenSet[str] = frozenset(
     {
         "calculator",
+        "career_list",
         "think",
         "file_read",
         "pdf_extract",
