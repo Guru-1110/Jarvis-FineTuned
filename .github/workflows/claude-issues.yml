@@ -31,16 +31,18 @@ jobs:
     # external / first-time contributors from draining the API budget or
     # creating branches/PRs, while leaving maintainer use unaffected.
     if: |
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'issues' &&
-       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.issue.author_association) &&
-       (contains(github.event.issue.labels.*.name, 'bug') ||
-        contains(github.event.issue.labels.*.name, 'autofix'))) ||
-      (github.event_name == 'issue_comment' &&
-       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
-       !github.event.issue.pull_request &&
-       contains(github.event.comment.body, '@claude') &&
-       github.actor != 'claude[bot]')
+      github.repository == 'open-jarvis/OpenJarvis' && (
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'issues' &&
+         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.issue.author_association) &&
+         (contains(github.event.issue.labels.*.name, 'bug') ||
+          contains(github.event.issue.labels.*.name, 'autofix'))) ||
+        (github.event_name == 'issue_comment' &&
+         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
+         !github.event.issue.pull_request &&
+         contains(github.event.comment.body, '@claude') &&
+         github.actor != 'claude[bot]')
+      )
     steps:
       - uses: actions/checkout@v7
         with:

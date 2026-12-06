@@ -21,7 +21,8 @@ def test_stable_publication_waits_for_every_build_and_manifest():
     assert jobs["verify-release"]["needs"] == ["build-and-release"]
     publish = jobs["publish-stable-release"]
     assert publish["needs"] == ["verify-release"]
-    assert publish["if"] == stable_only
+    assert publish["if"].endswith(stable_only)
+    assert "github.repository == 'open-jarvis/OpenJarvis'" in publish["if"]
     assert "always()" not in publish["if"]
     assert jobs["refresh-stable-channel"]["needs"] == ["publish-stable-release"]
 

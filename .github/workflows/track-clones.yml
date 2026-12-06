@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   track-clones:
+    if: github.repository == 'open-jarvis/OpenJarvis'
     runs-on: ubuntu-latest
 
     steps:
