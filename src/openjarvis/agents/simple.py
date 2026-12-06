@@ -24,6 +24,10 @@ class SimpleAgent(BaseAgent):
         """Single-turn: build messages, call engine, return result."""
         self._emit_turn_start(input)
 
+        paused = self._check_kill_switch_pause(turns=0, context=context)
+        if paused is not None:
+            return paused
+
         messages = self._build_messages(input, context)
         result = self._generate(messages)
         content = result.get("content", "")

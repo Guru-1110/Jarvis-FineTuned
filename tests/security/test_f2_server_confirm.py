@@ -57,8 +57,6 @@ class TestServerConfirmDenial:
             interactive=True,
             confirm_callback=_server_deny_confirm,
         )
-        result = executor.execute(
-            ToolCall(id="c1", name="gated_tool", arguments="{}")
-        )
+        result = executor.execute(ToolCall(id="c1", name="gated_tool", arguments="{}"))
         assert result.success is False
         assert "execution denied by user" in result.content.lower()

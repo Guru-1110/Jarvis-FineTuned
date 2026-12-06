@@ -13,6 +13,8 @@ import pytest
 from openjarvis.core.types import Message, Role, ToolCall
 from openjarvis.engine._stubs import StreamChunk
 
+pytestmark = pytest.mark.usefixtures("cloud_safe_synthetic_prompts")
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

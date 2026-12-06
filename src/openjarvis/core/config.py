@@ -977,6 +977,10 @@ class StorageConfig:
     facts_path: str = field(
         default_factory=lambda: str(get_config_dir() / "memory_facts.jsonl")
     )
+    default_fact_ttl_seconds: float = 0.0  # 0 = no default expiration
+    pending_db_path: str = field(
+        default_factory=lambda: str(get_config_dir() / "pending_memories.db")
+    )
 
 
 # Backward-compatibility alias
@@ -1574,6 +1578,11 @@ class SchedulerConfig:
     enabled: bool = False
     poll_interval: int = 60
     db_path: str = ""  # Defaults to ~/.openjarvis/scheduler.db
+    quiet_hours_enabled: bool = True
+    quiet_hours_start: str = "22:00"
+    quiet_hours_end: str = "07:00"
+    quiet_hours_timezone: str = "UTC"
+    reminder_offsets: List[str] = field(default_factory=lambda: ["7d", "1d", "2h"])
 
 
 @dataclass(slots=True)

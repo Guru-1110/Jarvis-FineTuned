@@ -86,6 +86,9 @@ class PDFExtractTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         file_path = params.get("file_path", "")
         if not file_path:
             return ToolResult(
@@ -155,15 +158,32 @@ class PDFExtractTool(BaseTool):
                 if len(text) > max_chars:
                     text = text[:max_chars] + "\n\n[Content truncated]"
 
+                from openjarvis.tools._paths import is_path_outside_workspace
+
+                resolved_pdf = path.resolve()
+                outside = is_path_outside_workspace(resolved_pdf)
+                pdf_meta: dict[str, Any] = {
+                    "file_path": str(resolved_pdf),
+                    "total_pages": total_pages,
+                    "pages_extracted": len(page_indices),
+                    "outside_workspace": outside,
+                }
+                if outside:
+                    pdf_meta["_external"] = True
+                    pdf_meta["_taint_source"] = (
+                        f"pdf_extract:outside_workspace:{resolved_pdf}"
+                    )
+                    try:
+                        from openjarvis.security.taint import mark_active_run_tainted
+
+                        mark_active_run_tainted(pdf_meta["_taint_source"])
+                    except Exception:
+                        pass
                 return ToolResult(
                     tool_name="pdf_extract",
                     content=text or "No text content found in PDF.",
                     success=True,
-                    metadata={
-                        "file_path": str(path.resolve()),
-                        "total_pages": total_pages,
-                        "pages_extracted": len(page_indices),
-                    },
+                    metadata=pdf_meta,
                 )
         except Exception as exc:
             return ToolResult(

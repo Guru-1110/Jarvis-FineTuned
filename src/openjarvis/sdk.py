@@ -219,6 +219,9 @@ class Jarvis:
         from openjarvis.security import setup_security
 
         sec = setup_security(self._config, engine, self._bus)
+        from openjarvis.security.capabilities import lock_capability_policy
+
+        lock_capability_policy(sec.capability_policy)
         engine = sec.engine
         self._audit_logger = sec.audit_logger
         self._capability_policy = sec.capability_policy

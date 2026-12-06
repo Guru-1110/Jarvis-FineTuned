@@ -298,11 +298,12 @@ class TwitterChannel(BaseChannel):
                             message_id=tweet_id,
                             conversation_id=tweet.get("conversation_id", ""),
                         )
-                        for handler in self._handlers:
-                            try:
-                                handler(cm)
-                            except Exception:
-                                logger.exception("Twitter handler error")
+                        self._dispatch_incoming(
+                            self._handlers,
+                            cm,
+                            error_logger=logger,
+                            error_label="Twitter handler error",
+                        )
                         if self._bus is not None:
                             self._bus.publish(
                                 EventType.CHANNEL_MESSAGE_RECEIVED,

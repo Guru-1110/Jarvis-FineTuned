@@ -649,6 +649,9 @@ class WebSearchTool(BaseTool):
         return formatted
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         query = params.get("query", "")
         if not query:
             return ToolResult(
@@ -702,6 +705,12 @@ class WebSearchTool(BaseTool):
                     )
             try:
                 content = self._fetch_url(url)
+                try:
+                    from openjarvis.security.taint import mark_active_run_tainted
+
+                    mark_active_run_tainted("web_fetch")
+                except Exception:
+                    pass
                 return ToolResult(
                     tool_name="web_search",
                     content=content or "No content found at URL.",
@@ -715,6 +724,12 @@ class WebSearchTool(BaseTool):
                     success=False,
                 )
 
+        try:
+            from openjarvis.security.taint import mark_active_run_tainted
+
+            mark_active_run_tainted("web_search")
+        except Exception:
+            pass
         max_results = params.get("max_results", self._max_results)
         engine = self._resolve_engine()
 

@@ -15,15 +15,20 @@ The service is started and stopped as part of the OpenJarvis lifecycle (see
 
 from __future__ import annotations
 
+import inspect
 import logging
 import queue
 import threading
+import time
 from typing import Any, List, Optional
 
 from openjarvis.core.events import Event, EventBus, EventType
 from openjarvis.memory.extractor import FactExtractor
 from openjarvis.memory.store import (
+    SOURCE_TYPE_EXTERNAL,
+    SOURCE_TYPE_SESSION_EXTRACT,
     TRUST_AUTO,
+    TRUST_TRUSTED,
     TRUST_UNTRUSTED,
     Fact,
     FactStore,
@@ -50,15 +55,37 @@ class MemoryService:
         event_bus: EventBus | None = None,
         scanner: Any = None,
         max_queue: int = 256,
+        audit_logger: Any = None,
+        pending_store: Any = None,
+        default_ttl_seconds: Optional[float] = None,
     ) -> None:
         self._store = store
         self._extractor = extractor
         self._event_bus = event_bus
         self._scanner = scanner
+        self._audit_logger = audit_logger
+        self._pending_store = pending_store
+        self._default_ttl_seconds = (
+            float(default_ttl_seconds)
+            if default_ttl_seconds is not None and float(default_ttl_seconds) > 0
+            else None
+        )
         self._subscribed = False
         self._queue: "queue.Queue[Any]" = queue.Queue(maxsize=max(1, max_queue))
         self._thread: Optional[threading.Thread] = None
         self._running = threading.Event()
+
+    def set_audit_logger(self, audit_logger: Any) -> None:
+        """Bind an F11 AuditLogger for memory provenance/taint auditing."""
+        self._audit_logger = audit_logger
+
+    def set_pending_store(self, pending_store: Any) -> None:
+        """Bind a PendingMemoryStore for external/tainted review workflows."""
+        self._pending_store = pending_store
+
+    @property
+    def pending_store(self) -> Any:
+        return self._pending_store
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -98,7 +125,14 @@ class MemoryService:
 
     # -- submission ---------------------------------------------------------
 
-    def submit(self, user_text: str, assistant_text: str = "") -> bool:
+    def submit(
+        self,
+        user_text: str,
+        assistant_text: str = "",
+        *,
+        source: str = "",
+        tainted: Optional[bool] = None,
+    ) -> bool:
         """Queue an exchange for extraction. Non-blocking; never raises.
 
         Returns True if the job was enqueued, False if the service is not
@@ -109,8 +143,19 @@ class MemoryService:
             return False
         if not user_text or not user_text.strip():
             return False
+        from openjarvis.security.taint import (
+            get_active_run_taint,
+            is_external_memory_source,
+        )
+
+        is_tainted = bool(tainted) or is_external_memory_source(source)
+        if not is_tainted:
+            active = get_active_run_taint()
+            if active is not None:
+                t, _, c = active.status_tuple()
+                is_tainted = t or c
         try:
-            self._queue.put_nowait((user_text, assistant_text))
+            self._queue.put_nowait((user_text, assistant_text, source, is_tainted))
             return True
         except queue.Full:
             logger.debug("Memory service queue full; dropping exchange")
@@ -142,6 +187,8 @@ class MemoryService:
         self.submit(
             str(data.get("user_text", "") or ""),
             str(data.get("assistant_text", "") or ""),
+            source=str(data.get("source", "") or ""),
+            tainted=bool(data.get("tainted", False)),
         )
 
     # -- worker -------------------------------------------------------------
@@ -209,8 +256,105 @@ class MemoryService:
         name = str(getattr(level, "value", level) or "").strip().lower()
         return name in _BLOCKING_THREAT_LEVELS
 
+    def _emit_n4_quarantine_audit(self, *, source: str, count: int) -> None:
+        from openjarvis.security.boundary import _resolve_audit_logger
+
+        audit = _resolve_audit_logger(self._audit_logger)
+        ev = None
+        persisted = False
+        try:
+            from openjarvis.security.types import AuditEvent, AuditEventType
+
+            ev = AuditEvent(
+                event_type=AuditEventType.TOOL_CALL_DENIED,
+                tool_name="memory_service",
+                action_type="memory_write_quarantined",
+                target=source or "external",
+                risk_tier="medium",
+                outcome="quarantined",
+                reason=(
+                    "N4: external/tainted memory facts quarantined pending user review"
+                ),
+                error_code="UntrustedMemoryQuarantined",
+                params_summary={
+                    "never_list": "N4",
+                    "source": source or "tainted_run",
+                    "fact_count": count,
+                },
+            )
+            if audit is not None:
+                audit.log_audit(ev)
+                persisted = True
+        except Exception as exc:
+            logger.debug("Audit write failed on N4 quarantine: %s", exc)
+        if (
+            ev is not None
+            and self._event_bus is not None
+            and hasattr(self._event_bus, "publish_audit_event")
+        ):
+            try:
+                self._event_bus.publish_audit_event(
+                    {**ev.to_dict(), "_audit_persisted": persisted}
+                )
+            except Exception:
+                pass
+
+    def _store_fact_with_provenance(
+        self,
+        text: str,
+        *,
+        source: str,
+        trust: str,
+        source_type: str,
+        confidence: float,
+        expires_at: Optional[float],
+        confirmed_by: str = "",
+    ) -> bool:
+        sig = inspect.signature(self._store.add_with_trust)
+        if "source_type" in sig.parameters:
+            return bool(
+                self._store.add_with_trust(
+                    text,
+                    source=source,
+                    trust=trust,
+                    source_type=source_type,
+                    confidence=confidence,
+                    expires_at=expires_at,
+                    confirmed_by=confirmed_by,
+                )
+            )
+        return bool(self._store.add_with_trust(text, source=source, trust=trust))
+
+    def _stage_pending_suggestion(
+        self,
+        text: str,
+        *,
+        source: str,
+        source_type: str,
+        confidence: float,
+        expires_at: Optional[float],
+    ) -> None:
+        if self._pending_store is None:
+            return
+        try:
+            self._pending_store.stage(
+                text,
+                source=source,
+                source_type=source_type,
+                confidence=confidence,
+                expires_at=expires_at,
+                audit_logger=self._audit_logger,
+                bus=self._event_bus,
+            )
+        except Exception as exc:
+            logger.debug("Staging pending memory failed: %s", exc)
+
     def _process(self, job: Any) -> None:
-        user_text, assistant_text = job
+        if len(job) == 4:
+            user_text, assistant_text, source, is_tainted = job
+        else:
+            user_text, assistant_text = job
+            source, is_tainted = "", False
         # Scan BEFORE extraction so an overt injection attempt never reaches the
         # extraction model or the store at all.
         if self._blocks_exchange(self._scan(f"{user_text}\n{assistant_text}")):
@@ -218,23 +362,93 @@ class MemoryService:
             # from "nothing to extract" in the logs.
             logger.info("Memory extraction skipped: injection detected in exchange")
             return
-        facts = self._extractor.extract(user_text, assistant_text)
-        if not facts:
+        if hasattr(self._extractor, "extract_with_provenance"):
+            extracted = self._extractor.extract_with_provenance(
+                user_text, assistant_text
+            )
+            items = [
+                (str(item.text), float(getattr(item, "confidence", 0.85)))
+                for item in extracted
+                if getattr(item, "text", "")
+            ]
+        else:
+            raw_facts = self._extractor.extract(user_text, assistant_text)
+            items = [(str(f), 0.8) for f in raw_facts if str(f or "").strip()]
+        if not items:
+            return
+        expires_at = (
+            time.time() + self._default_ttl_seconds
+            if self._default_ttl_seconds is not None
+            else None
+        )
+        if is_tainted:
+            # N4: external/tainted content never writes auto-recallable long-term
+            # memory without explicit Phase 2 user review; quarantine + stage + audit.
+            src = source or "external"
+            stored = 0
+            for text, conf in items:
+                if self._store_fact_with_provenance(
+                    text,
+                    source=src,
+                    trust=TRUST_UNTRUSTED,
+                    source_type=SOURCE_TYPE_EXTERNAL,
+                    confidence=conf,
+                    expires_at=expires_at,
+                ):
+                    stored += 1
+                self._stage_pending_suggestion(
+                    text,
+                    source=src,
+                    source_type=SOURCE_TYPE_EXTERNAL,
+                    confidence=conf,
+                    expires_at=expires_at,
+                )
+            self._emit_n4_quarantine_audit(source=source, count=len(items))
+            logger.info(
+                "Memory N4: quarantined %d extracted fact(s) from %s",
+                stored,
+                source or "tainted_run",
+            )
             return
         # Provenance is per fact, not per exchange: a fact whose own text trips
         # the scanner is quarantined (stored for audit, filtered out of every
         # model-facing path), while clean facts stay recallable — otherwise
         # tagging everything "untrusted" would make automatic memory write-only.
-        clean: List[str] = []
-        quarantined: List[str] = []
-        for fact in facts:
-            target = quarantined if self._flagged(self._scan(fact)) else clean
-            target.append(fact)
-        stored = self._store.add_many_with_trust(clean, source="auto", trust=TRUST_AUTO)
+        clean: List[tuple[str, float]] = []
+        quarantined: List[tuple[str, float]] = []
+        for fact_text, conf in items:
+            bucket = quarantined if self._flagged(self._scan(fact_text)) else clean
+            bucket.append((fact_text, conf))
+        src = source or "auto"
+        stored = 0
+        for text, conf in clean:
+            if self._store_fact_with_provenance(
+                text,
+                source=src,
+                trust=TRUST_AUTO,
+                source_type=SOURCE_TYPE_SESSION_EXTRACT,
+                confidence=conf,
+                expires_at=expires_at,
+            ):
+                stored += 1
         if quarantined:
-            stored += self._store.add_many_with_trust(
-                quarantined, source="auto", trust=TRUST_UNTRUSTED
-            )
+            for text, conf in quarantined:
+                if self._store_fact_with_provenance(
+                    text,
+                    source=src,
+                    trust=TRUST_UNTRUSTED,
+                    source_type=SOURCE_TYPE_SESSION_EXTRACT,
+                    confidence=conf,
+                    expires_at=expires_at,
+                ):
+                    stored += 1
+                self._stage_pending_suggestion(
+                    text,
+                    source=src,
+                    source_type=SOURCE_TYPE_SESSION_EXTRACT,
+                    confidence=conf,
+                    expires_at=expires_at,
+                )
             logger.info(
                 "Memory: quarantined %d extracted fact(s) as untrusted",
                 len(quarantined),
@@ -242,7 +456,7 @@ class MemoryService:
         if stored:
             logger.debug("Memory service stored %d new fact(s)", stored)
 
-    # -- store passthroughs -------------------------------------------------
+    # -- store & review passthroughs ----------------------------------------
 
     def list_facts(self) -> List[Fact]:
         return self._store.list()
@@ -252,6 +466,98 @@ class MemoryService:
 
     def fact_count(self) -> int:
         return self._store.count()
+
+    def prune_expired(self, *, now: Optional[float] = None) -> int:
+        """Prune expired facts and expired pending suggestions."""
+        removed = 0
+        if hasattr(self._store, "prune_expired"):
+            removed += int(self._store.prune_expired(now=now))
+        if self._pending_store is not None and hasattr(
+            self._pending_store, "prune_expired"
+        ):
+            removed += int(self._pending_store.prune_expired(now=now))
+        return removed
+
+    def review_suggestion(
+        self,
+        suggestion_id: str,
+        decision: str,
+        *,
+        new_text: Optional[str] = None,
+        confirmed_by: str = "user",
+        reason: str = "",
+        expires_at: float | int | str | None = None,
+    ) -> Any:
+        """Apply accept/edit/reject on a PendingMemoryStore suggestion and promote."""
+        if self._pending_store is None:
+            raise RuntimeError("No pending memory store configured")
+        act = (decision or "").strip().lower()
+        actor = str(confirmed_by or "user").strip() or "user"
+        if act == "accept":
+            item = self._pending_store.accept(
+                suggestion_id,
+                confirmed_by=actor,
+                audit_logger=self._audit_logger,
+                bus=self._event_bus,
+            )
+        elif act == "edit":
+            item = self._pending_store.edit(
+                suggestion_id,
+                new_text or "",
+                confirmed_by=actor,
+                expires_at=(expires_at if expires_at is not None else ...),
+                audit_logger=self._audit_logger,
+                bus=self._event_bus,
+            )
+        elif act == "reject":
+            item = self._pending_store.reject(
+                suggestion_id,
+                confirmed_by=actor,
+                reason=reason,
+                audit_logger=self._audit_logger,
+                bus=self._event_bus,
+            )
+            # Also drop any matching quarantined copy from FactStore if present.
+            if hasattr(self._store, "reject_fact"):
+                for idx, fact in enumerate(self._store.list()):
+                    if fact.text == item.text and not fact.trusted_for_recall:
+                        self._store.reject_fact(idx, fact.text)
+                        break
+            return item
+        else:
+            raise ValueError(f"Unsupported review decision: {decision!r}")
+
+        # Promote matching untrusted fact or store newly reviewed trusted fact.
+        promoted = False
+        for idx, fact in enumerate(self._store.list()):
+            if fact.text == item.text or (
+                act == "edit"
+                and fact.source == item.source
+                and not fact.trusted_for_recall
+            ):
+                if self._store.promote_reviewed(
+                    idx,
+                    fact.text,
+                    confirmed_by=actor,
+                    new_text=item.text if act == "edit" else None,
+                ):
+                    promoted = True
+                    break
+        if not promoted:
+            self._store_fact_with_provenance(
+                item.text,
+                source=item.source or "review",
+                trust=TRUST_TRUSTED,
+                source_type=item.source_type,
+                confidence=item.confidence,
+                expires_at=item.expires_at,
+                confirmed_by=actor,
+            )
+            for idx, fact in enumerate(self._store.list()):
+                if fact.text == item.text and not fact.trusted_for_recall:
+                    self._store.set_trust(idx, TRUST_TRUSTED)
+                    break
+        return item
 
 
 def build_memory_service(
@@ -288,9 +594,20 @@ def build_memory_service(
         path=getattr(mem, "facts_path", None),
         max_facts=getattr(mem, "max_facts", 1000),
     )
+    pending_store = None
+    pending_db = getattr(mem, "pending_db_path", "")
+    if pending_db:
+        from openjarvis.memory.pending import PendingMemoryStore
+
+        pending_store = PendingMemoryStore(db_path=pending_db, bus=event_bus)
     extractor = FactExtractor(engine, model)
     return MemoryService(
-        store, extractor, event_bus=event_bus, scanner=_build_scanner()
+        store,
+        extractor,
+        event_bus=event_bus,
+        scanner=_build_scanner(),
+        pending_store=pending_store,
+        default_ttl_seconds=getattr(mem, "default_fact_ttl_seconds", 0.0),
     )
 
 

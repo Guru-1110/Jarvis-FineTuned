@@ -3,9 +3,6 @@ name: Publish to PyPI
 on:
   release:
     types: [published]
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       tag:
@@ -25,7 +22,7 @@ permissions:
 jobs:
   publish:
     # GitHub emits a published event for desktop installers as well as Python releases.
-    if: ${{ github.event_name != 'release' || !startsWith(github.event.release.tag_name, 'desktop-') }}
+    if: ${{ github.repository == 'open-jarvis/OpenJarvis' && (github.event_name != 'release' || !startsWith(github.event.release.tag_name, 'desktop-')) }}
     runs-on: ubuntu-latest
     environment: pypi
     steps:

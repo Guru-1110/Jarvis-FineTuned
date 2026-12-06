@@ -48,6 +48,8 @@ jobs:
 
   rust-advisories:
     name: Rust advisories (${{ matrix.manifest }})
+    # Skipped on fork: Cargo.lock advisories are triaged upstream; see docs/upgrade/POST_RELEASE_CI.md
+    if: github.repository == 'open-jarvis/OpenJarvis'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

@@ -40,6 +40,28 @@ class MemoryStoreTool(BaseTool):
                         "type": "string",
                         "description": "Optional source identifier for the content.",
                     },
+                    "source_type": {
+                        "type": "string",
+                        "description": (
+                            "Provenance source type (user_explicit, "
+                            "session_extract, external, manual_review)."
+                        ),
+                    },
+                    "confidence": {
+                        "type": "number",
+                        "description": "Confidence score in [0.0, 1.0].",
+                    },
+                    "expires_at": {
+                        "type": "string",
+                        "description": "Optional expiry timestamp (ISO-8601 or epoch).",
+                    },
+                    "confirmed_by": {
+                        "type": "string",
+                        "description": (
+                            "Reviewer/confirmer identity for explicit "
+                            "or reviewed writes."
+                        ),
+                    },
                 },
                 "required": ["content"],
             },
@@ -47,6 +69,14 @@ class MemoryStoreTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        from openjarvis.security.taint import check_direct_memory_write_taint
+
+        if n4_err := check_direct_memory_write_taint("memory_store", params):
+            return ToolResult(
+                tool_name="memory_store",
+                content=n4_err,
+                success=False,
+            )
         if self._backend is None:
             return ToolResult(
                 tool_name="memory_store",
@@ -61,10 +91,20 @@ class MemoryStoreTool(BaseTool):
                 success=False,
             )
         try:
-            doc_id = self._backend.store(
-                content,
-                source=params.get("source", ""),
-            )
+            kwargs: dict[str, Any] = {"source": params.get("source", "")}
+            prov: dict[str, Any] = {}
+            for key in ("source_type", "confidence", "expires_at", "confirmed_by"):
+                if params.get(key) not in (None, ""):
+                    prov[key] = params[key]
+            if prov:
+                import inspect
+
+                sig_params = inspect.signature(self._backend.store).parameters
+                if "metadata" in sig_params or any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+                ):
+                    kwargs["metadata"] = prov
+            doc_id = self._backend.store(content, **kwargs)
             return ToolResult(
                 tool_name="memory_store",
                 content=f"Stored as {doc_id}",
@@ -258,6 +298,14 @@ class MemoryIndexTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        from openjarvis.security.taint import check_direct_memory_write_taint
+
+        if n4_err := check_direct_memory_write_taint("memory_index", params):
+            return ToolResult(
+                tool_name="memory_index",
+                content=n4_err,
+                success=False,
+            )
         if self._backend is None:
             return ToolResult(
                 tool_name="memory_index",

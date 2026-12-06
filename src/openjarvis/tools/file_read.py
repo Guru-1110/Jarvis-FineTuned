@@ -7,7 +7,7 @@ from typing import Any, List, Optional
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
-from openjarvis.tools._paths import resolve_allowed_dirs
+from openjarvis.tools._paths import is_path_outside_workspace, resolve_allowed_dirs
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 # Maximum file size to read (1 MB)
@@ -60,6 +60,9 @@ class FileReadTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         file_path = params.get("path", "")
         if not file_path:
             return ToolResult(
@@ -133,11 +136,27 @@ class FileReadTool(BaseTool):
         if max_lines is not None and max_lines > 0:
             lines = text.splitlines(keepends=True)
             text = "".join(lines[:max_lines])
+        resolved_path = path.resolve()
+        outside = is_path_outside_workspace(resolved_path)
+        meta: dict[str, Any] = {
+            "path": str(resolved_path),
+            "size_bytes": size,
+            "outside_workspace": outside,
+        }
+        if outside:
+            meta["_external"] = True
+            meta["_taint_source"] = f"file_read:outside_workspace:{resolved_path}"
+            try:
+                from openjarvis.security.taint import mark_active_run_tainted
+
+                mark_active_run_tainted(meta["_taint_source"])
+            except Exception:
+                pass
         return ToolResult(
             tool_name="file_read",
             content=text,
             success=True,
-            metadata={"path": str(path.resolve()), "size_bytes": size},
+            metadata=meta,
         )
 
 

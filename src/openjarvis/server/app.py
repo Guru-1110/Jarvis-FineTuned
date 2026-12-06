@@ -358,6 +358,7 @@ def create_app(
     capability_policy=None,
     rate_limiter=None,
     audit_logger=None,
+    kill_switch=None,
     api_key: str = "",
     webhook_config: dict | None = None,
     cors_origins: list[str] | None = None,
@@ -486,9 +487,57 @@ def create_app(
     # (agent_manager_routes.py). Previously never passed here at all, so
     # every managed agent reached over the network ran with no RBAC gate,
     # no rate limiting, and no audit trail regardless of config.
+    if audit_logger is not None:
+        from openjarvis.security.boundary import register_runtime_audit_logger
+
+        register_runtime_audit_logger(audit_logger)
+        for _eng in (engine, getattr(engine, "_engine", None)):
+            if _eng is not None and hasattr(_eng, "set_audit_logger"):
+                _eng.set_audit_logger(audit_logger)
+
     app.state.capability_policy = capability_policy
     app.state.rate_limiter = rate_limiter
     app.state.audit_logger = audit_logger
+    from openjarvis.security.capabilities import lock_capability_policy
+
+    if capability_policy is not None and hasattr(capability_policy, "attach_audit"):
+        capability_policy.attach_audit(audit_logger=audit_logger, bus=bus)
+    lock_capability_policy(capability_policy)
+
+    @app.on_event("startup")
+    async def _lock_capability_policy_on_startup() -> None:
+        cap = getattr(app.state, "capability_policy", None)
+        if cap is not None and hasattr(cap, "attach_audit"):
+            cap.attach_audit(
+                audit_logger=getattr(app.state, "audit_logger", None),
+                bus=getattr(app.state, "bus", None),
+            )
+        lock_capability_policy(cap)
+
+    try:
+        from openjarvis.security.kill_switch import get_kill_switch
+
+        _ks = kill_switch if kill_switch is not None else get_kill_switch()
+        _bind_kw: dict[str, object] = {}
+        if audit_logger is not None:
+            _bind_kw["audit_logger"] = audit_logger
+        if bus is not None:
+            _bind_kw["bus"] = bus
+        if _bind_kw:
+            _ks.bind(**_bind_kw)
+        if _ks.is_engaged():
+            logger.warning(
+                "Server starting with global kill switch ENGAGED (%s)",
+                _ks.status().get("reason") or "persisted state",
+            )
+        if (
+            agent_scheduler is not None
+            and getattr(agent_scheduler, "_kill_switch", None) is None
+        ):
+            agent_scheduler._kill_switch = _ks
+        app.state.kill_switch = _ks
+    except Exception:
+        app.state.kill_switch = kill_switch
     app.state.mcp_tools = list(mcp_tools or [])
     app.state._mcp_discovery_lock = threading.Lock()
     app.state._mcp_clients_lock = threading.Lock()

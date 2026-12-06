@@ -160,11 +160,12 @@ class SendBlueChannel(BaseChannel):
             message_id=message_handle,
         )
 
-        for handler in self._handlers:
-            try:
-                handler(msg)
-            except Exception:
-                logger.exception("Handler failed for SendBlue message")
+        self._dispatch_incoming(
+            self._handlers,
+            msg,
+            error_logger=logger,
+            error_label="Handler failed for SendBlue message",
+        )
 
         if self._bus is not None:
             self._bus.publish(

@@ -19,8 +19,9 @@ import time
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Iterator, List
+from typing import Any, Iterable, Iterator, List, Optional
 
 from openjarvis.core.paths import get_config_dir
 from openjarvis.core.registry import FactStoreRegistry
@@ -79,7 +80,86 @@ def _default_fact_path() -> Path:
 # Provenance tiers, recorded on every fact.
 TRUST_AUTO = "auto"  # auto-extracted and scanner-clean → recallable
 TRUST_TRUSTED = "trusted"  # explicitly vouched for by the user
-TRUST_UNTRUSTED = "untrusted"  # scanner flagged the text → quarantined
+TRUST_UNTRUSTED = "untrusted"  # scanner flagged or external → quarantined
+
+# Provenance source-type vocabulary (F15).
+SOURCE_TYPE_USER_EXPLICIT = "user_explicit"
+SOURCE_TYPE_SESSION_EXTRACT = "session_extract"
+SOURCE_TYPE_EXTERNAL = "external"
+SOURCE_TYPE_MANUAL_REVIEW = "manual_review"
+VALID_SOURCE_TYPES = frozenset(
+    {
+        "",
+        SOURCE_TYPE_USER_EXPLICIT,
+        SOURCE_TYPE_SESSION_EXTRACT,
+        SOURCE_TYPE_EXTERNAL,
+        SOURCE_TYPE_MANUAL_REVIEW,
+    }
+)
+
+_UNSET = object()
+
+
+def parse_expires_at(
+    value: float | int | str | None,
+    *,
+    fail_closed_invalid: bool = False,
+) -> Optional[float]:
+    """Normalize epoch seconds or ISO-8601 timestamp strings into UTC epoch float."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        if fail_closed_invalid:
+            return 0.0
+        raise ValueError("expires_at cannot be a bool")
+    if isinstance(value, (int, float)):
+        num = float(value)
+        if num != num or num in (float("inf"), float("-inf")):
+            if fail_closed_invalid:
+                return 0.0
+            raise ValueError("expires_at must be finite")
+        return num
+    raw = str(value).strip()
+    if not raw:
+        return None
+    try:
+        num = float(raw)
+        if num != num or num in (float("inf"), float("-inf")):
+            raise ValueError("non-finite")
+        return num
+    except ValueError:
+        pass
+    iso = f"{raw[:-1]}+00:00" if raw.endswith("Z") else raw
+    try:
+        dt = datetime.fromisoformat(iso)
+    except ValueError as exc:
+        if fail_closed_invalid:
+            return 0.0
+        raise ValueError(f"Invalid expires_at timestamp: {value!r}") from exc
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def _infer_source_type(
+    source: str,
+    trust: str,
+    explicit_source_type: str,
+    confirmed_by: str,
+) -> str:
+    clean = str(explicit_source_type or "").strip().lower()
+    if clean:
+        return clean
+    from openjarvis.security.taint import is_external_memory_source
+
+    if trust == TRUST_UNTRUSTED or is_external_memory_source(source):
+        return SOURCE_TYPE_EXTERNAL
+    if confirmed_by:
+        return SOURCE_TYPE_USER_EXPLICIT
+    if (source or "").strip().lower() == "auto":
+        return SOURCE_TYPE_SESSION_EXTRACT
+    return ""
+
 
 # "" is the legacy on-disk value, written before provenance existed. It stays
 # recallable so upgrading does not silently erase a user's existing memory.
@@ -126,23 +206,31 @@ def _cross_process_lock(lock_path: Path) -> Iterator[None]:
 
 @dataclass(slots=True)
 class Fact:
-    """A single durable memory entry."""
+    """A single durable memory entry with F15 provenance metadata."""
 
     text: str
     source: str = ""
     created_at: float = 0.0
     # Provenance tier: one of the TRUST_* constants above ("" for legacy rows).
     trust: str = ""
+    source_type: str = ""
+    confidence: float = 1.0
+    expires_at: Optional[float] = None
+    confirmed_by: str = ""
+
+    def is_expired(self, *, now: Optional[float] = None) -> bool:
+        """Return True if *expires_at* is set and has elapsed."""
+        if self.expires_at is None:
+            return False
+        current = time.time() if now is None else float(now)
+        return current >= float(self.expires_at)
 
     @property
     def trusted_for_recall(self) -> bool:
-        """Whether this fact may be placed in model-facing context.
-
-        Only ``untrusted`` — the tier the memory service assigns when the
-        injection scanner flags a fact's own text — is withheld. Unknown
-        future tiers fail closed rather than silently becoming prompt input.
-        """
-        return (self.trust or "").strip().lower() in _RECALLABLE_TIERS
+        """Whether this fact may be placed in model-facing context."""
+        if (self.trust or "").strip().lower() not in _RECALLABLE_TIERS:
+            return False
+        return not self.is_expired()
 
 
 class FactStore(ABC):
@@ -165,15 +253,22 @@ class FactStore(ABC):
                 added += 1
         return added
 
-    def add_with_trust(self, text: str, source: str = "", trust: str = "") -> bool:
-        """Store a provenance-aware fact without breaking legacy backends.
-
-        Third-party stores implementing the original ``add(text, source)``
-        contract inherit this adapter. Recallable facts are stored normally;
-        quarantined or unknown tiers are dropped because a backend that cannot
-        persist provenance cannot safely retain them for model-facing recall.
-        Provenance-aware stores should override this method.
-        """
+    def add_with_trust(
+        self,
+        text: str,
+        source: str = "",
+        trust: str = "",
+        *,
+        source_type: str = "",
+        confidence: float = 1.0,
+        expires_at: float | int | str | None = None,
+        confirmed_by: str = "",
+    ) -> bool:
+        """Store a provenance-aware fact without breaking legacy backends."""
+        del source_type, confidence, confirmed_by
+        exp_ts = parse_expires_at(expires_at, fail_closed_invalid=True)
+        if exp_ts is not None and time.time() >= exp_ts:
+            return False
         if (trust or "").strip().lower() not in _RECALLABLE_TIERS:
             return False
         return self.add(text, source=source)
@@ -183,22 +278,50 @@ class FactStore(ABC):
         texts: Iterable[str],
         source: str = "",
         trust: str = "",
+        *,
+        source_type: str = "",
+        confidence: float = 1.0,
+        expires_at: float | int | str | None = None,
+        confirmed_by: str = "",
     ) -> int:
         """Store several provenance-aware facts."""
         return sum(
-            bool(self.add_with_trust(text, source=source, trust=trust))
+            bool(
+                self.add_with_trust(
+                    text,
+                    source=source,
+                    trust=trust,
+                    source_type=source_type,
+                    confidence=confidence,
+                    expires_at=expires_at,
+                    confirmed_by=confirmed_by,
+                )
+            )
             for text in texts
         )
 
-    def promote_reviewed(self, index: int, expected_text: str) -> bool:
-        """Promote the reviewed fact at *index* when it still matches.
-
-        The default preserves compatibility with third-party implementations;
-        stores with concurrent writers should override this with an atomic
-        identity check.
-        """
-        del expected_text
+    def promote_reviewed(
+        self,
+        index: int,
+        expected_text: str,
+        *,
+        confirmed_by: str = "user",
+        new_text: Optional[str] = None,
+        expires_at: Any = _UNSET,
+    ) -> bool:
+        """Promote the reviewed fact at *index* when it still matches."""
+        del expected_text, confirmed_by, new_text, expires_at
         return self.set_trust(index, TRUST_TRUSTED)
+
+    def reject_fact(self, index: int, expected_text: str) -> bool:
+        """Remove a rejected fact when *index* and *expected_text* match."""
+        del index, expected_text
+        return False
+
+    def prune_expired(self, *, now: Optional[float] = None) -> int:
+        """Remove facts past *expires_at*. Returns number removed."""
+        del now
+        return 0
 
     @abstractmethod
     def list(self) -> List[Fact]:
@@ -260,12 +383,22 @@ class LocalFactStore(FactStore):
             fact_text = str(obj.get("text", "")).strip()
             if not fact_text:
                 continue
+            try:
+                conf = float(obj.get("confidence", 1.0))
+            except (TypeError, ValueError):
+                conf = 1.0
+            conf = max(0.0, min(1.0, conf))
+            exp_val = parse_expires_at(obj.get("expires_at"), fail_closed_invalid=True)
             facts.append(
                 Fact(
                     text=fact_text,
                     source=str(obj.get("source", "")),
                     created_at=float(obj.get("created_at", 0.0) or 0.0),
                     trust=str(obj.get("trust", "")),
+                    source_type=str(obj.get("source_type", "")),
+                    confidence=conf,
+                    expires_at=exp_val,
+                    confirmed_by=str(obj.get("confirmed_by", "")),
                 )
             )
         return facts
@@ -304,11 +437,28 @@ class LocalFactStore(FactStore):
 
     # -- FactStore API ------------------------------------------------------
 
-    def add(self, text: str, source: str = "", trust: str = "") -> bool:
+    def add(
+        self,
+        text: str,
+        source: str = "",
+        trust: str = "",
+        *,
+        source_type: str = "",
+        confidence: float = 1.0,
+        expires_at: float | int | str | None = None,
+        confirmed_by: str = "",
+    ) -> bool:
         text = (text or "").strip()
         if not text:
             return False
         trust = (trust or "").strip().lower()
+        clean_confirmed = str(confirmed_by or "").strip()
+        resolved_type = _infer_source_type(source, trust, source_type, clean_confirmed)
+        if resolved_type == SOURCE_TYPE_EXTERNAL and not clean_confirmed:
+            # Fail closed (N4): external origin never becomes auto-recallable.
+            trust = TRUST_UNTRUSTED
+        exp_ts = parse_expires_at(expires_at)
+        conf = max(0.0, min(1.0, float(confidence)))
         with self._lock, _cross_process_lock(self._lock_path()):
             self._sync_from_disk_locked()
             lowered = text.lower()
@@ -322,10 +472,21 @@ class LocalFactStore(FactStore):
                 # direction; promotion requires explicit human review.
                 if trust not in _RECALLABLE_TIERS and duplicate.trusted_for_recall:
                     duplicate.trust = trust or TRUST_UNTRUSTED
+                    if resolved_type:
+                        duplicate.source_type = resolved_type
                     self._flush()
                 return False  # dedupe
             self._facts.append(
-                Fact(text=text, source=source, created_at=time.time(), trust=trust)
+                Fact(
+                    text=text,
+                    source=source,
+                    created_at=time.time(),
+                    trust=trust,
+                    source_type=resolved_type,
+                    confidence=conf,
+                    expires_at=exp_ts,
+                    confirmed_by=clean_confirmed,
+                )
             )
             # Enforce the cap by evicting the oldest entries. max_facts is
             # always positive (validated in __init__), so this slice can't
@@ -336,10 +497,34 @@ class LocalFactStore(FactStore):
             self._flush()
         return True
 
-    def add_with_trust(self, text: str, source: str = "", trust: str = "") -> bool:
-        return self.add(text, source=source, trust=trust)
+    def add_with_trust(
+        self,
+        text: str,
+        source: str = "",
+        trust: str = "",
+        *,
+        source_type: str = "",
+        confidence: float = 1.0,
+        expires_at: float | int | str | None = None,
+        confirmed_by: str = "",
+    ) -> bool:
+        return self.add(
+            text,
+            source=source,
+            trust=trust,
+            source_type=source_type,
+            confidence=confidence,
+            expires_at=expires_at,
+            confirmed_by=confirmed_by,
+        )
 
-    def set_trust(self, index: int, trust: str) -> bool:
+    def set_trust(
+        self,
+        index: int,
+        trust: str,
+        *,
+        confirmed_by: str = "",
+    ) -> bool:
         trust = (trust or "").strip().lower()
         if trust not in {TRUST_AUTO, TRUST_TRUSTED, TRUST_UNTRUSTED}:
             raise ValueError(f"Unknown fact trust tier: {trust!r}")
@@ -348,21 +533,69 @@ class LocalFactStore(FactStore):
             if not 0 <= index < len(self._facts):
                 return False
             self._facts[index].trust = trust
+            if confirmed_by:
+                self._facts[index].confirmed_by = str(confirmed_by).strip()
             self._flush()
         return True
 
-    def promote_reviewed(self, index: int, expected_text: str) -> bool:
-        """Atomically promote exactly the fact a user reviewed."""
+    def promote_reviewed(
+        self,
+        index: int,
+        expected_text: str,
+        *,
+        confirmed_by: str = "user",
+        new_text: Optional[str] = None,
+        expires_at: Any = _UNSET,
+    ) -> bool:
+        """Atomically promote/edit exactly the fact a user reviewed."""
+        actor = str(confirmed_by or "user").strip() or "user"
         with self._lock, _cross_process_lock(self._lock_path()):
             self._sync_from_disk_locked()
             if not 0 <= index < len(self._facts):
                 return False
             fact = self._facts[index]
-            if fact.text != expected_text or fact.trusted_for_recall:
+            if fact.text != expected_text:
                 return False
+            if new_text is None and fact.trusted_for_recall:
+                return False
+            if new_text is not None:
+                clean_new = new_text.strip()
+                if not clean_new:
+                    return False
+                fact.text = clean_new
+                fact.source_type = SOURCE_TYPE_MANUAL_REVIEW
+            elif fact.source_type in ("", SOURCE_TYPE_EXTERNAL):
+                fact.source_type = SOURCE_TYPE_MANUAL_REVIEW
+            if expires_at is not _UNSET:
+                fact.expires_at = parse_expires_at(expires_at)
             fact.trust = TRUST_TRUSTED
+            fact.confirmed_by = actor
             self._flush()
         return True
+
+    def reject_fact(self, index: int, expected_text: str) -> bool:
+        """Atomically remove *index* when it still matches *expected_text*."""
+        with self._lock, _cross_process_lock(self._lock_path()):
+            self._sync_from_disk_locked()
+            if not 0 <= index < len(self._facts):
+                return False
+            if self._facts[index].text != expected_text:
+                return False
+            del self._facts[index]
+            self._flush()
+        return True
+
+    def prune_expired(self, *, now: Optional[float] = None) -> int:
+        """Remove all facts whose *expires_at* has elapsed."""
+        cutoff = time.time() if now is None else float(now)
+        with self._lock, _cross_process_lock(self._lock_path()):
+            self._sync_from_disk_locked()
+            kept = [f for f in self._facts if not f.is_expired(now=cutoff)]
+            removed = len(self._facts) - len(kept)
+            if removed:
+                self._facts = kept
+                self._flush()
+        return removed
 
     def list(self) -> List[Fact]:
         with self._lock:
@@ -445,12 +678,18 @@ def load_configured_facts(config: Any) -> List[Fact]:
 
 __all__ = [
     "RECALLABLE_TRUST_TIERS",
+    "SOURCE_TYPE_EXTERNAL",
+    "SOURCE_TYPE_MANUAL_REVIEW",
+    "SOURCE_TYPE_SESSION_EXTRACT",
+    "SOURCE_TYPE_USER_EXPLICIT",
     "TRUST_AUTO",
     "TRUST_TRUSTED",
     "TRUST_UNTRUSTED",
+    "VALID_SOURCE_TYPES",
     "Fact",
     "FactStore",
     "LocalFactStore",
     "create_fact_store",
     "load_configured_facts",
+    "parse_expires_at",
 ]

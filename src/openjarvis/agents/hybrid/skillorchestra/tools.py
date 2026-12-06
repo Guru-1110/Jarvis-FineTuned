@@ -201,19 +201,24 @@ def run_code(
 
     exec_result = ""
     if generated_code.strip():
-        with tempfile.TemporaryDirectory() as td:
-            code_path = Path(td) / "exec_code.py"
-            code_path.write_text(generated_code)
-            try:
-                proc = subprocess.run(
-                    [sys.executable, str(code_path)],
-                    timeout=bash_timeout_s,
-                    capture_output=True,
-                    text=True,
-                )
-                exec_result = proc.stdout
-            except Exception:
-                exec_result = ""
+        from openjarvis.security.kill_switch import get_kill_switch
+
+        if get_kill_switch().is_engaged():
+            exec_result = "Execution blocked: kill switch engaged."
+        else:
+            with tempfile.TemporaryDirectory() as td:
+                code_path = Path(td) / "exec_code.py"
+                code_path.write_text(generated_code)
+                try:
+                    proc = subprocess.run(
+                        [sys.executable, str(code_path)],
+                        timeout=bash_timeout_s,
+                        capture_output=True,
+                        text=True,
+                    )
+                    exec_result = proc.stdout
+                except Exception:
+                    exec_result = ""
     return {
         "tool": "enhance_reasoning",
         "model": spec.model,

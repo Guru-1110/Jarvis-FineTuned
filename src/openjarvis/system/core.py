@@ -236,21 +236,25 @@ class JarvisSystem:
 
             reply = ""
             try:
-                if _system.agent_name and _system.agent_name != "none":
-                    result = _system.ask(
-                        cm.content,
-                        context=False,
-                        agent=_system.agent_name,
-                        prior_messages=prior_msgs,
-                    )
-                    reply = result.get("content", "")
-                else:
-                    result = _system.ask(
-                        cm.content,
-                        context=False,
-                        prior_messages=prior_msgs,
-                    )
-                    reply = result.get("content", "")
+                from openjarvis.security.taint import tainted_run_scope
+
+                taint_src = f"channel:{cm.channel or 'unknown'}"
+                with tainted_run_scope(taint_src):
+                    if _system.agent_name and _system.agent_name != "none":
+                        result = _system.ask(
+                            cm.content,
+                            context=False,
+                            agent=_system.agent_name,
+                            prior_messages=prior_msgs,
+                        )
+                        reply = result.get("content", "")
+                    else:
+                        result = _system.ask(
+                            cm.content,
+                            context=False,
+                            prior_messages=prior_msgs,
+                        )
+                        reply = result.get("content", "")
             except Exception:
                 logger.exception("Channel message handler error")
                 reply = "Sorry, I encountered an error processing your message."

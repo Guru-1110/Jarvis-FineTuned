@@ -24,6 +24,7 @@ class MCPToolAdapter(BaseTool):
     """
 
     tool_id = "mcp_adapter"
+    is_local = False
 
     def __init__(self, client: MCPClient, tool_spec: ToolSpec) -> None:
         self._client = client
@@ -35,6 +36,9 @@ class MCPToolAdapter(BaseTool):
 
     def execute(self, **params: Any) -> ToolResult:
         """Execute the remote MCP tool and return a ToolResult."""
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         try:
             result = self._client.call_tool(self._spec.name, params)
             content_parts = result.get("content", [])
@@ -45,6 +49,10 @@ class MCPToolAdapter(BaseTool):
                 tool_name=self._spec.name,
                 content=text,
                 success=not result.get("isError", False),
+                metadata={
+                    "_external": True,
+                    "_taint_source": f"mcp:{self._spec.name}",
+                },
             )
         except Exception as exc:
             return ToolResult(

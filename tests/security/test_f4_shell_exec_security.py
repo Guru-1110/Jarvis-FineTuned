@@ -158,9 +158,7 @@ class TestEnvPassthroughPolicy:
         assert repr("LD_PRELOAD") in caplog.text
         assert repr("MY_API_KEY") in caplog.text
 
-    def test_non_list_env_passthrough_ignored_and_logged(
-        self, monkeypatch, caplog
-    ):
+    def test_non_list_env_passthrough_ignored_and_logged(self, monkeypatch, caplog):
         monkeypatch.setenv("VIRTUAL_ENV", "/fake/venv")
         tool = ShellExecTool()
         for bad_value in ("VIRTUAL_ENV", 123, {"VIRTUAL_ENV": "1"}):
@@ -229,9 +227,7 @@ class TestExitCodesAndTruncation:
         tool = ShellExecTool()
         with patch(
             "subprocess.run",
-            return_value=subprocess.CompletedProcess(
-                "cmd", 0, stdout="", stderr=""
-            ),
+            return_value=subprocess.CompletedProcess("cmd", 0, stdout="", stderr=""),
         ):
             result = tool.execute(command="cmd")
         assert result.success is True
@@ -266,9 +262,7 @@ class TestExitCodesAndTruncation:
         tool = ShellExecTool()
         with patch(
             "subprocess.run",
-            return_value=subprocess.CompletedProcess(
-                "cmd", 0, stdout=big, stderr=""
-            ),
+            return_value=subprocess.CompletedProcess("cmd", 0, stdout=big, stderr=""),
         ):
             result = tool.execute(command="cmd")
         assert result.success is True
@@ -280,9 +274,7 @@ class TestExitCodesAndTruncation:
         tool = ShellExecTool()
         with patch(
             "subprocess.run",
-            return_value=subprocess.CompletedProcess(
-                "cmd", 1, stdout="", stderr=big
-            ),
+            return_value=subprocess.CompletedProcess("cmd", 1, stdout="", stderr=big),
         ):
             result = tool.execute(command="cmd")
         assert "stderr truncated" in result.content
@@ -295,8 +287,7 @@ class TestRealSubprocessSecurity:
     def test_real_subprocess_strips_non_allowlisted_host_env(self, monkeypatch):
         monkeypatch.setenv("X_F4_PROBE", "sensitive_probe_val")
         probe = (
-            "import os; "
-            "print('LEAKED' if 'X_F4_PROBE' in os.environ else 'ISOLATED')"
+            "import os; print('LEAKED' if 'X_F4_PROBE' in os.environ else 'ISOLATED')"
         )
         cmd = _python_cmd(probe)
         tool = ShellExecTool()

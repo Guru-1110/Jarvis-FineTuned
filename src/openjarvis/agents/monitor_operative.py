@@ -190,37 +190,44 @@ class MonitorOperativeAgent(ToolUsingAgent):
 
         # 1. Build system prompt with state context
         #    Priority: constructor arg > file override > hardcoded default
-        sys_parts: list[str] = []
-        if self._system_prompt:
-            sys_parts.append(self._system_prompt)
-        else:
-            tool_desc = self._build_tool_descriptions()
-            prompt_template = (
-                load_system_prompt_override("monitor_operative")
-                or MONITOR_OPERATIVE_SYSTEM_PROMPT
-            )
-            try:
-                sys_parts.append(
-                    prompt_template.format(
-                        memory_extraction=self._memory_extraction,
-                        observation_compression=self._observation_compression,
-                        retrieval_strategy=self._retrieval_strategy,
-                        task_decomposition=self._task_decomposition,
-                        tool_descriptions=tool_desc,
-                    ),
+        if context is not None:
+            self._executor.begin_session([input], context=context)
+
+        def _render_mo_prompt(_tools_list: Any = None) -> str:
+            from openjarvis.tools._stubs import build_tool_descriptions
+
+            parts: list[str] = []
+            if self._system_prompt:
+                parts.append(self._system_prompt)
+            else:
+                desc = (
+                    build_tool_descriptions(_tools_list)
+                    if _tools_list is not None
+                    else self._build_tool_descriptions()
                 )
-            except KeyError:
-                sys_parts.append(prompt_template)
+                prompt_template = (
+                    load_system_prompt_override("monitor_operative")
+                    or MONITOR_OPERATIVE_SYSTEM_PROMPT
+                )
+                try:
+                    parts.append(
+                        prompt_template.format(
+                            memory_extraction=self._memory_extraction,
+                            observation_compression=self._observation_compression,
+                            retrieval_strategy=self._retrieval_strategy,
+                            task_decomposition=self._task_decomposition,
+                            tool_descriptions=desc,
+                        ),
+                    )
+                except KeyError:
+                    parts.append(prompt_template)
+            if previous_state:
+                parts.append(f"\n## Previous State\n{previous_state}")
+            rendered = "\n\n".join(parts) if parts else ""
+            return self._apply_persona(rendered) or ""
 
-        # 2. State recall from memory backend
         previous_state = self._recall_state()
-        if previous_state:
-            sys_parts.append(f"\n## Previous State\n{previous_state}")
-
-        system_prompt = "\n\n".join(sys_parts) if sys_parts else None
-        # Honor SOUL.md / MEMORY.md / USER.md persona files like `jarvis ask`,
-        # appended so the monitor's own instructions are preserved (#376).
-        system_prompt = self._apply_persona(system_prompt)
+        system_prompt: Optional[str] = _render_mo_prompt() or None
 
         # 3. Load session history
         session_messages = self._load_session()
@@ -238,10 +245,9 @@ class MonitorOperativeAgent(ToolUsingAgent):
             if ex.get("input") and ex.get("output"):
                 messages.insert(-1, Message(role=Role.USER, content=ex["input"]))
                 messages.insert(-1, Message(role=Role.ASSISTANT, content=ex["output"]))
-        self._begin_tool_session_from_messages(messages)
+        self._begin_tool_session_from_messages(messages, context=context)
 
         # 5. Run function-calling tool loop
-        openai_tools = self._executor.get_openai_tools() if self._tools else []
         all_tool_results: list[ToolResult] = []
         turns = 0
         content = ""
@@ -253,8 +259,19 @@ class MonitorOperativeAgent(ToolUsingAgent):
         }
 
         for _turn in range(self._max_turns):
+            paused = self._check_kill_switch_pause(
+                turns=turns,
+                tool_results=all_tool_results,
+                messages=messages,
+                context=context,
+                metadata=total_usage,
+            )
+            if paused is not None:
+                return paused
             turns += 1
 
+            self._refresh_system_tool_descriptions(messages, _render_mo_prompt)
+            openai_tools = self._executor.get_openai_tools() if self._tools else []
             gen_kwargs: dict[str, Any] = {}
             if openai_tools:
                 gen_kwargs["tools"] = openai_tools
@@ -317,6 +334,15 @@ class MonitorOperativeAgent(ToolUsingAgent):
             # Execute each native tool call
             tool_calls_to_exec = tool_calls
             for tc in tool_calls_to_exec:
+                paused = self._check_kill_switch_pause(
+                    turns=turns,
+                    tool_results=all_tool_results,
+                    messages=messages,
+                    context=context,
+                    metadata=total_usage,
+                )
+                if paused is not None:
+                    return paused
                 # Loop guard check
                 if self._loop_guard:
                     verdict = self._loop_guard.check_call(
@@ -510,7 +536,12 @@ class MonitorOperativeAgent(ToolUsingAgent):
             return ""
         from openjarvis.tools._stubs import build_tool_descriptions
 
-        return build_tool_descriptions(self._tools)
+        tools_for_model = (
+            self._executor.exposed_tools()
+            if hasattr(self._executor, "exposed_tools")
+            else self._tools
+        )
+        return build_tool_descriptions(tools_for_model)
 
     # ------------------------------------------------------------------
     # Strategy methods

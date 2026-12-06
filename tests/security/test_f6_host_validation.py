@@ -249,9 +249,7 @@ class TestApiAndWebSocketCoverage:
         assert exc_info.value.status_code == 400
 
         with pytest.raises(WebSocketDenialResponse) as exc_raw_v6:
-            with client.websocket_connect(
-                "/v1/chat/stream", headers={"Host": "::1"}
-            ):
+            with client.websocket_connect("/v1/chat/stream", headers={"Host": "::1"}):
                 pass
         assert exc_raw_v6.value.status_code == 400
 
@@ -279,9 +277,7 @@ class TestDeploymentSafety:
         app = _make_app(host="0.0.0.0", api_key="oj_sk_f6_deploy_key")
         client = TestClient(app, base_url="http://localhost")
 
-        unauth = client.get(
-            "/v1/models", headers={"Host": "my-app.onrender.com"}
-        )
+        unauth = client.get("/v1/models", headers={"Host": "my-app.onrender.com"})
         assert unauth.status_code == 401
 
         authed = client.get(
@@ -330,9 +326,7 @@ class TestDeploymentSafety:
         app = _make_app(host="0.0.0.0", api_key="oj_sk_f6_deploy_key")
         client = TestClient(app, base_url="http://localhost")
 
-        assert (
-            client.get("/v1/models", headers={"Host": "evil.com"}).status_code == 400
-        )
+        assert client.get("/v1/models", headers={"Host": "evil.com"}).status_code == 400
         assert (
             client.get("/v1/models", headers={"Host": "127.0.0.1"}).status_code == 400
         )
@@ -446,11 +440,7 @@ class TestF6NoSideEffects:
         assert isolated_home != real_home_dir
 
         def _non_digest_files(root: Path) -> set[Path]:
-            return {
-                p
-                for p in root.rglob("*")
-                if not p.name.startswith("digest.db")
-            }
+            return {p for p in root.rglob("*") if not p.name.startswith("digest.db")}
 
         before = _non_digest_files(isolated_home)
 

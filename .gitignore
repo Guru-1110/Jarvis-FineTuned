@@ -26,6 +26,8 @@ env/
 .ruff_cache/
 .coverage
 htmlcov/
+now.xml
+*.junitxml
 
 # uv
 # Note: uv.lock is intentionally tracked — it pins all transitive deps for reproducibility.

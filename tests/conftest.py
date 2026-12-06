@@ -389,3 +389,70 @@ def written_sidecar(sidecar_path: Path, sample_sidecar_payload: dict) -> Path:
     """A written mining sidecar JSON file; returns the path."""
     sidecar_path.write_text(json.dumps(sample_sidecar_payload))
     return sidecar_path
+
+
+@pytest.fixture
+def cloud_safe_synthetic_prompts(
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+):
+    """Tag synthetic prompts in legacy cloud tests as explicitly ``cloud_safe``.
+
+    Keeps the production N6 choke point strict and fail-closed while tagging
+    test-constructed ``Message`` / ``ChatMessage`` / ``stream_cloud`` payloads
+    unless marked ``@pytest.mark.untagged_payload``.
+    """
+    if request.node.get_closest_marker("untagged_payload") is not None:
+        yield
+        return
+
+    from openjarvis.core.types import Message
+    from openjarvis.server import cloud_router
+    from openjarvis.server.models import ChatMessage
+
+    orig_message_init = Message.__init__
+    orig_chat_message_init = ChatMessage.__init__
+    orig_stream_cloud = cloud_router.stream_cloud
+
+    def _ensure_meta_class(meta: object) -> dict[str, object]:
+        d = dict(meta) if isinstance(meta, dict) else {}
+        if not any(
+            k in d for k in ("data_class", "data_classification", "classification")
+        ):
+            d["data_class"] = "cloud_safe"
+        return d
+
+    def _tagged_message_init(self, *args, **kwargs) -> None:
+        orig_message_init(self, *args, **kwargs)
+        self.metadata = _ensure_meta_class(getattr(self, "metadata", None))
+
+    def _tagged_chat_message_init(self, *args, **kwargs) -> None:
+        orig_chat_message_init(self, *args, **kwargs)
+        object.__setattr__(
+            self,
+            "metadata",
+            _ensure_meta_class(getattr(self, "metadata", None)),
+        )
+
+    async def _tagged_stream_cloud(model: str, messages, *args, **kwargs):
+        tagged_msgs = []
+        for m in messages:
+            if isinstance(m, dict):
+                copy_m = dict(m)
+                if not any(
+                    k in copy_m
+                    for k in ("data_class", "data_classification", "classification")
+                ):
+                    copy_m["metadata"] = _ensure_meta_class(copy_m.get("metadata"))
+                tagged_msgs.append(copy_m)
+            else:
+                if hasattr(m, "metadata") and isinstance(m.metadata, dict):
+                    m.metadata = _ensure_meta_class(m.metadata)
+                tagged_msgs.append(m)
+        async for tok in orig_stream_cloud(model, tagged_msgs, *args, **kwargs):
+            yield tok
+
+    monkeypatch.setattr(Message, "__init__", _tagged_message_init)
+    monkeypatch.setattr(ChatMessage, "__init__", _tagged_chat_message_init)
+    monkeypatch.setattr(cloud_router, "stream_cloud", _tagged_stream_cloud)
+    yield

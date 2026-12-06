@@ -31,6 +31,7 @@ REVIEW.md's no-silent-failure discipline.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 _DEFAULT_DIR_NAME = ".openjarvis"
@@ -79,6 +80,31 @@ def _reject_source_tree(path: Path) -> Path:
     return path
 
 
+def _resolve_home_dir() -> Path:
+    """Resolve the current user's home directory, with Windows OS fallback.
+
+    POSIX ``Path.home()`` falls back to ``pwd`` when ``$HOME`` is unset, whereas
+    on Windows it only inspects environment variables. Querying ``CSIDL_PROFILE``
+    keeps isolated-env execution consistent across platforms while still
+    raising ``RuntimeError`` if the OS itself cannot resolve a profile.
+    """
+    try:
+        return Path.home()
+    except RuntimeError:
+        if sys.platform != "win32":
+            raise
+        import ctypes
+
+        windll = getattr(ctypes, "windll", None)
+        if windll is None:
+            raise
+        buf = ctypes.create_unicode_buffer(260)
+        rc = windll.shell32.SHGetFolderPathW(None, 0x0028, None, 0, buf)
+        if rc != 0 or not buf.value:
+            raise
+        return Path(buf.value)
+
+
 def get_config_dir() -> Path:
     """Resolve OpenJarvis' single root directory, honoring env overrides.
 
@@ -96,7 +122,7 @@ def get_config_dir() -> Path:
         resolved = (Path(xdg_data).expanduser() / _XDG_SUBDIR_NAME).resolve()
         return _reject_source_tree(resolved)
 
-    return (Path.home() / _DEFAULT_DIR_NAME).resolve()
+    return (_resolve_home_dir() / _DEFAULT_DIR_NAME).resolve()
 
 
 def get_config_path() -> Path:

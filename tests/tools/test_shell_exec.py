@@ -81,8 +81,7 @@ class TestShellExecTool:
     def test_capture_stderr(self):
         tool = ShellExecTool()
         cmd = (
-            f'"{sys.executable}" -c '
-            '"import sys; print(\'error_msg\', file=sys.stderr)"'
+            f'"{sys.executable}" -c "import sys; print(\'error_msg\', file=sys.stderr)"'
         )
         result = tool.execute(command=cmd)
         assert result.success is True

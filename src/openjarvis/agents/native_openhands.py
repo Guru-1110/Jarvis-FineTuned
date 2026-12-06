@@ -78,6 +78,7 @@ class NativeOpenHandsAgent(ToolUsingAgent):
         capability_policy: Optional[Any] = None,
         agent_id: Optional[str] = None,
         rate_limiter: Optional[Any] = None,
+        kill_switch: Optional[Any] = None,
     ) -> None:
         super().__init__(
             engine,
@@ -92,6 +93,7 @@ class NativeOpenHandsAgent(ToolUsingAgent):
             capability_policy=capability_policy,
             agent_id=agent_id,
             rate_limiter=rate_limiter,
+            kill_switch=kill_switch,
         )
 
     def _expand_urls(self, text: str) -> tuple[str, bool]:
@@ -288,19 +290,32 @@ class NativeOpenHandsAgent(ToolUsingAgent):
     ) -> AgentResult:
         self._emit_turn_start(input)
 
-        tool_descriptions = build_tool_descriptions(self._tools)
+        if context is not None:
+            self._executor.begin_session([input], context=context)
         prompt_template = (
             load_system_prompt_override("native_openhands") or OPENHANDS_SYSTEM_PROMPT
         )
-        system_prompt = prompt_template.format(
-            tool_descriptions=tool_descriptions,
-        )
+
+        def _render_oh_prompt(tools_list: List[BaseTool]) -> str:
+            return prompt_template.format(
+                tool_descriptions=build_tool_descriptions(tools_list),
+            )
+
+        system_prompt = _render_oh_prompt(self._executor.exposed_tools())
 
         # Pre-fetch any URLs in the input so the LLM gets the content directly
         input, url_expanded = self._expand_urls(input)
 
         # If URL content was inlined, skip the tool loop -- just summarize directly
         if url_expanded:
+            paused = self._check_kill_switch_pause(
+                turns=0,
+                tool_results=[],
+                messages=[],
+                context=context,
+            )
+            if paused is not None:
+                return paused
             direct_messages: list[Message] = [
                 Message(
                     role=Role.SYSTEM,
@@ -354,16 +369,25 @@ class NativeOpenHandsAgent(ToolUsingAgent):
         last_json_data = False
         total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
-        # Build OpenAI-format tool schemas for native function calling
-        openai_tools = self._executor.get_openai_tools() if self._tools else []
         # Side dict for Gemini thought_signatures (ToolCall uses slots)
         _thought_sigs: dict[str, bytes] = {}
 
         for _turn in range(self._max_turns):
+            paused = self._check_kill_switch_pause(
+                turns=turns,
+                tool_results=all_tool_results,
+                messages=messages,
+                context=context,
+                metadata=total_usage,
+            )
+            if paused is not None:
+                return paused
             turns += 1
             # Truncate before every generate call -- tool results may have
             # expanded the context beyond what the model supports.
             messages = self._truncate_if_needed(messages)
+            self._refresh_system_tool_descriptions(messages, _render_oh_prompt)
+            openai_tools = self._executor.get_openai_tools() if self._tools else []
 
             gen_kwargs: dict[str, Any] = {}
             if openai_tools:
@@ -412,6 +436,15 @@ class NativeOpenHandsAgent(ToolUsingAgent):
                     )
                 )
                 for tc in native_calls:
+                    paused = self._check_kill_switch_pause(
+                        turns=turns,
+                        tool_results=all_tool_results,
+                        messages=messages,
+                        context=context,
+                        metadata=total_usage,
+                    )
+                    if paused is not None:
+                        return paused
                     tool_result = self._executor.execute(tc)
                     all_tool_results.append(tool_result)
                     obs_text = tool_result.content

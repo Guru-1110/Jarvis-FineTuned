@@ -153,6 +153,7 @@ class NativeReActAgent(ToolUsingAgent):
         capability_policy: Optional[Any] = None,
         agent_id: Optional[str] = None,
         rate_limiter: Optional[Any] = None,
+        kill_switch: Optional[Any] = None,
     ) -> None:
         super().__init__(
             engine,
@@ -168,6 +169,7 @@ class NativeReActAgent(ToolUsingAgent):
             capability_policy=capability_policy,
             agent_id=agent_id,
             rate_limiter=rate_limiter,
+            kill_switch=kill_switch,
         )
 
     def _parse_response(self, text: str) -> dict:
@@ -231,31 +233,37 @@ class NativeReActAgent(ToolUsingAgent):
         self._emit_turn_start(input)
 
         # Build system prompt with rich tool descriptions
-        tool_desc = build_tool_descriptions(self._tools)
-        # Plan 2B I3: render optimized few-shot skill examples as a section
-        # before the tool descriptions. Empty string when not present.
-        if self._skill_few_shot_examples:
-            skill_examples_block = (
-                "## Skill Examples\n\n"
-                + "\n\n".join(self._skill_few_shot_examples)
-                + "\n\n"
+        def _render_system_prompt(tools_list: List[BaseTool]) -> str:
+            tool_desc = build_tool_descriptions(tools_list)
+            # Plan 2B I3: render optimized few-shot skill examples as a section
+            # before the tool descriptions. Empty string when not present.
+            if self._skill_few_shot_examples:
+                skill_examples_block = (
+                    "## Skill Examples\n\n"
+                    + "\n\n".join(self._skill_few_shot_examples)
+                    + "\n\n"
+                )
+            else:
+                skill_examples_block = ""
+            # Respect $OPENJARVIS_HOME override for the base template (M2+ work).
+            prompt_template = (
+                load_system_prompt_override("native_react") or REACT_SYSTEM_PROMPT
             )
-        else:
-            skill_examples_block = ""
-        # Respect $OPENJARVIS_HOME override for the base template (M2+ work).
-        prompt_template = (
-            load_system_prompt_override("native_react") or REACT_SYSTEM_PROMPT
-        )
-        # External overrides may not include the {skill_examples} slot.
-        try:
-            system_prompt = prompt_template.format(
-                tool_descriptions=tool_desc,
-                skill_examples=skill_examples_block,
-            )
-        except KeyError:
-            system_prompt = prompt_template.format(tool_descriptions=tool_desc)
-            if skill_examples_block:
-                system_prompt = system_prompt + "\n\n" + skill_examples_block
+            # External overrides may not include the {skill_examples} slot.
+            try:
+                return prompt_template.format(
+                    tool_descriptions=tool_desc,
+                    skill_examples=skill_examples_block,
+                )
+            except KeyError:
+                rendered = prompt_template.format(tool_descriptions=tool_desc)
+                if skill_examples_block:
+                    rendered = rendered + "\n\n" + skill_examples_block
+                return rendered
+
+        if context is not None:
+            self._executor.begin_session([input], context=context)
+        system_prompt = _render_system_prompt(self._executor.exposed_tools())
 
         messages = self._build_messages(input, context, system_prompt=system_prompt)
 
@@ -274,10 +282,21 @@ class NativeReActAgent(ToolUsingAgent):
         }
 
         for _turn in range(self._max_turns):
+            paused = self._check_kill_switch_pause(
+                turns=turns,
+                tool_results=all_tool_results,
+                messages=messages,
+                context=context,
+                metadata=total_usage,
+            )
+            if paused is not None:
+                return paused
             turns += 1
 
             if self._loop_guard:
                 messages = self._loop_guard.compress_context(messages)
+
+            self._refresh_system_tool_descriptions(messages, _render_system_prompt)
 
             result = self._generate(messages)
             usage = result.get("usage", {})

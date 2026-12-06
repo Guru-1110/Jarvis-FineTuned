@@ -12,6 +12,8 @@ import pytest
 from openjarvis.core.types import Message
 from openjarvis.server import cloud_router
 
+pytestmark = pytest.mark.usefixtures("cloud_safe_synthetic_prompts")
+
 
 @pytest.mark.parametrize(
     "model",

@@ -54,6 +54,14 @@ class MemoryIndexRequest(BaseModel):
     path: str
 
 
+class MemoryReviewDecisionRequest(BaseModel):
+    decision: str
+    new_text: Optional[str] = None
+    confirmed_by: str = "user"
+    reason: str = ""
+    expires_at: Optional[float | str] = None
+
+
 class BudgetLimitsRequest(BaseModel):
     max_tokens_per_day: Optional[int] = None
     max_requests_per_hour: Optional[int] = None
@@ -395,6 +403,279 @@ def memory_index(req: MemoryIndexRequest, request: Request):
         raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+def _resolve_memory_review_stores(request: Request):
+    """Resolve (fact_store, pending_store, owns_pending, audit_logger, bus)."""
+    from dataclasses import asdict
+
+    from openjarvis.core.config import load_config
+    from openjarvis.memory.pending import PendingMemoryStore
+    from openjarvis.memory.store import create_fact_store
+
+    state = request.app.state
+    audit = getattr(state, "audit_logger", None)
+    bus = getattr(state, "bus", None)
+    svc = getattr(state, "memory_service", None)
+    cfg = getattr(state, "config", None) or load_config()
+    mem = cfg.memory
+
+    fact_store = getattr(svc, "_store", None)
+    if fact_store is None:
+        fact_store = getattr(state, "fact_store", None)
+    if fact_store is None:
+        fact_store = create_fact_store(
+            getattr(mem, "backend", "local"),
+            path=getattr(mem, "facts_path", "~/.openjarvis/memory_facts.jsonl"),
+            max_facts=getattr(mem, "max_facts", 1000),
+        )
+
+    pending_store = getattr(svc, "pending_store", None)
+    owns_pending = False
+    if pending_store is None:
+        pending_store = getattr(state, "pending_memory_store", None)
+    if pending_store is None:
+        pending_store = PendingMemoryStore(
+            db_path=getattr(mem, "pending_db_path", None),
+            audit_logger=audit,
+            bus=bus,
+        )
+        owns_pending = True
+    return fact_store, pending_store, owns_pending, audit, bus, asdict
+
+
+def _ensure_not_killed(request: Request) -> None:
+    from openjarvis.security.kill_switch import get_kill_switch
+
+    ks = getattr(request.app.state, "kill_switch", None) or get_kill_switch()
+    if ks.is_engaged():
+        raise HTTPException(
+            status_code=423,
+            detail="Kill switch engaged: memory review mutation blocked.",
+        )
+
+
+@memory_router.get("/facts")
+def memory_facts_list(
+    request: Request,
+    include_quarantined: bool = False,
+    include_expired: bool = False,
+):
+    """List durable facts along with F15 provenance fields."""
+    fact_store, pending_store, owns_pending, _, _, asdict_fn = (
+        _resolve_memory_review_stores(request)
+    )
+    try:
+        items = []
+        for idx, fact in enumerate(fact_store.list(), 1):
+            expired = fact.is_expired() if hasattr(fact, "is_expired") else False
+            if expired and not include_expired:
+                continue
+            if (
+                (not fact.trusted_for_recall)
+                and not include_quarantined
+                and not expired
+            ):
+                continue
+            row = asdict_fn(fact)
+            row["index"] = idx
+            row["trusted_for_recall"] = fact.trusted_for_recall
+            row["expired"] = expired
+            items.append(row)
+        return {"facts": items}
+    finally:
+        if owns_pending:
+            pending_store.close()
+
+
+@memory_router.get("/pending")
+def memory_pending_list(request: Request, include_expired: bool = False):
+    """List external/tainted memory proposals awaiting user review."""
+    fact_store, pending_store, owns_pending, _, _, _ = _resolve_memory_review_stores(
+        request
+    )
+    try:
+        suggestions = [
+            item.to_dict()
+            for item in pending_store.list_pending(include_expired=include_expired)
+        ]
+        quarantined_facts = []
+        for idx, fact in enumerate(fact_store.list(), 1):
+            expired = fact.is_expired() if hasattr(fact, "is_expired") else False
+            if expired and not include_expired:
+                continue
+            if not fact.trusted_for_recall:
+                quarantined_facts.append(
+                    {
+                        "id": f"fact:{idx}",
+                        "index": idx,
+                        "text": fact.text,
+                        "source": fact.source,
+                        "source_type": getattr(fact, "source_type", ""),
+                        "confidence": getattr(fact, "confidence", 1.0),
+                        "expires_at": getattr(fact, "expires_at", None),
+                        "confirmed_by": getattr(fact, "confirmed_by", ""),
+                        "trust": fact.trust,
+                        "expired": expired,
+                    }
+                )
+        return {
+            "pending_suggestions": suggestions,
+            "quarantined_facts": quarantined_facts,
+        }
+    finally:
+        if owns_pending:
+            pending_store.close()
+
+
+@memory_router.post("/pending/{item_id}/decision")
+def memory_pending_decision(
+    item_id: str,
+    req: MemoryReviewDecisionRequest,
+    request: Request,
+):
+    """Accept, edit, or reject a pending memory suggestion or quarantined fact."""
+    _ensure_not_killed(request)
+    from openjarvis.memory.store import TRUST_TRUSTED
+    from openjarvis.security.taint import memory_write_approved_scope
+    from openjarvis.security.types import AuditEvent, AuditEventType, redact
+
+    act = (req.decision or "").strip().lower()
+    if act not in {"accept", "edit", "reject"}:
+        raise HTTPException(status_code=400, detail=f"Invalid decision: {req.decision}")
+    actor = str(req.confirmed_by or "user").strip() or "user"
+
+    fact_store, pending_store, owns_pending, audit, bus, _ = (
+        _resolve_memory_review_stores(request)
+    )
+    try:
+        if item_id.startswith("pm_"):
+            try:
+                if act == "accept":
+                    item = pending_store.accept(
+                        item_id, confirmed_by=actor, audit_logger=audit, bus=bus
+                    )
+                elif act == "edit":
+                    item = pending_store.edit(
+                        item_id,
+                        req.new_text or "",
+                        confirmed_by=actor,
+                        expires_at=(
+                            req.expires_at if req.expires_at is not None else ...
+                        ),
+                        audit_logger=audit,
+                        bus=bus,
+                    )
+                else:
+                    item = pending_store.reject(
+                        item_id,
+                        confirmed_by=actor,
+                        reason=req.reason,
+                        audit_logger=audit,
+                        bus=bus,
+                    )
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+            if act in {"accept", "edit"}:
+                if item.target_kind == "memory_md":
+                    from openjarvis.tools.memory_manage import MemoryManageTool
+
+                    mem_path = (item.metadata or {}).get("memory_path")
+                    with memory_write_approved_scope():
+                        MemoryManageTool(memory_path=mem_path).execute(
+                            action="add", entry=item.text
+                        )
+                else:
+                    fact_store.add(
+                        item.text,
+                        source=item.source or "review",
+                        trust=TRUST_TRUSTED,
+                        source_type="manual_review",
+                        confidence=item.confidence,
+                        expires_at=item.expires_at,
+                        confirmed_by=actor,
+                    )
+            return {"status": item.status, "item": item.to_dict()}
+
+        raw_idx = item_id[5:] if item_id.startswith("fact:") else item_id
+        try:
+            idx_num = int(raw_idx)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=404, detail=f"Unknown item id: {item_id}"
+            ) from exc
+        facts = fact_store.list()
+        if not 1 <= idx_num <= len(facts):
+            raise HTTPException(status_code=404, detail=f"Fact #{idx_num} not found")
+        target = facts[idx_num - 1]
+        if act == "reject":
+            if not fact_store.reject_fact(idx_num - 1, target.text):
+                raise HTTPException(status_code=409, detail="Fact state changed")
+        else:
+            if act == "edit" and (not req.new_text or not req.new_text.strip()):
+                raise HTTPException(
+                    status_code=400, detail="new_text required for edit"
+                )
+            ok = fact_store.promote_reviewed(
+                idx_num - 1,
+                target.text,
+                confirmed_by=actor,
+                new_text=req.new_text.strip() if act == "edit" else None,
+            )
+            if not ok:
+                raise HTTPException(
+                    status_code=409, detail="Fact could not be promoted"
+                )
+        if audit is not None:
+            try:
+                ev_type = (
+                    AuditEventType.APPROVAL_DENIED
+                    if act == "reject"
+                    else AuditEventType.APPROVAL_GRANTED
+                )
+                audit.log_audit(
+                    AuditEvent(
+                        event_type=ev_type,
+                        tool_name="memory_review_api",
+                        action_type=f"memory_fact_{act}",
+                        target=str(redact(target.source or f"fact:{idx_num}")),
+                        risk_tier="medium",
+                        outcome=act,
+                        reason=str(redact(req.reason or f"Fact {act} by {actor}")),
+                        actor=str(redact(actor)),
+                    )
+                )
+            except Exception:
+                pass
+        return {"status": act, "id": f"fact:{idx_num}"}
+    finally:
+        if owns_pending:
+            pending_store.close()
+
+
+@memory_router.post("/prune")
+def memory_prune(request: Request):
+    """Prune expired facts and expired pending memory suggestions."""
+    _ensure_not_killed(request)
+    fact_store, pending_store, owns_pending, _, _, _ = _resolve_memory_review_stores(
+        request
+    )
+    try:
+        facts_removed = (
+            fact_store.prune_expired() if hasattr(fact_store, "prune_expired") else 0
+        )
+        pending_removed = pending_store.prune_expired()
+        return {
+            "pruned_facts": facts_removed,
+            "pruned_pending": pending_removed,
+            "total_pruned": facts_removed + pending_removed,
+        }
+    finally:
+        if owns_pending:
+            pending_store.close()
 
 
 # ---- Traces routes ----
@@ -1293,8 +1574,20 @@ def include_all_routes(app) -> None:
     from openjarvis.server.approval_routes import (
         router as approval_router,  # noqa: PLC0415
     )
+    from openjarvis.server.career_routes import career_router  # noqa: PLC0415
+    from openjarvis.server.dsa_routes import dsa_router  # noqa: PLC0415
+    from openjarvis.server.kill_switch_routes import (
+        router as kill_switch_router,  # noqa: PLC0415
+    )
+    from openjarvis.server.scheduler_routes import (
+        scheduler_router,  # noqa: PLC0415
+    )
 
     app.include_router(approval_router)
+    app.include_router(kill_switch_router)
+    app.include_router(scheduler_router)
+    app.include_router(dsa_router)
+    app.include_router(career_router)
     app.include_router(agents_router)
     app.include_router(memory_router)
     app.include_router(traces_router)

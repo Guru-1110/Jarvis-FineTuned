@@ -25,6 +25,21 @@ class ScheduleUpdate(BaseModel):
     cron: Optional[str] = None
 
 
+class FreeSlotCreateRequest(BaseModel):
+    weekday: int | str
+    start_time: str
+    end_time: str
+    slot_type: str = "class_gap"
+    label: str = ""
+
+
+class EveningCheckinRequest(BaseModel):
+    checkin_date: Optional[str] = None
+    done_ids: list[str] = []
+    not_done_ids: list[str] = []
+    notes: str = ""
+
+
 def _generate_digest_sync() -> str:
     """Generate a digest with the whole Jarvis lifecycle on one worker."""
     from openjarvis.sdk import Jarvis
@@ -33,10 +48,31 @@ def _generate_digest_sync() -> str:
         return jarvis.ask("Generate my morning digest", agent="morning_digest")
 
 
-def create_digest_router(*, db_path: str = "") -> APIRouter:
-    """Create a digest API router with the given store path."""
+def create_digest_router(*, db_path: str = "", planner_db_path: str = "") -> APIRouter:
+    """Create a digest + F17 planner/briefing API router."""
     router = APIRouter(prefix="/api/digest", tags=["digest"])
     store = DigestStore(db_path=db_path) if db_path else DigestStore()
+    from openjarvis.agents.planner import PlannerStore
+    from openjarvis.core.paths import get_config_dir
+    from openjarvis.scheduler.store import SchedulerStore
+
+    planner = PlannerStore(db_path=planner_db_path or None)
+
+    def _open_sched_store():
+        cfg = load_config()
+        sdb = getattr(getattr(cfg, "scheduler", None), "db_path", "") or str(
+            get_config_dir() / "scheduler.db"
+        )
+        return SchedulerStore(sdb)
+
+    def _ensure_not_killed() -> None:
+        from openjarvis.security.kill_switch import get_kill_switch
+
+        if get_kill_switch().is_engaged():
+            raise HTTPException(
+                status_code=423,
+                detail="Kill switch engaged: planner mutation blocked.",
+            )
 
     @router.get("")
     async def get_digest():
@@ -126,5 +162,73 @@ def create_digest_router(*, db_path: str = "") -> APIRouter:
             "enabled": body.enabled,
             "cron": cron,
         }
+
+    @router.get("/slots")
+    async def list_slots(weekday: Optional[str] = None):
+        day = None
+        if weekday is not None:
+            try:
+                from openjarvis.agents.planner import normalize_weekday
+
+                day = normalize_weekday(weekday)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"slots": [s.to_dict() for s in planner.list_free_slots(weekday=day)]}
+
+    @router.post("/slots")
+    async def add_slot(body: FreeSlotCreateRequest):
+        _ensure_not_killed()
+        try:
+            slot = planner.add_free_slot(
+                body.weekday,
+                body.start_time,
+                body.end_time,
+                slot_type=body.slot_type,
+                label=body.label,
+            )
+            return {"slot": slot.to_dict()}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.delete("/slots/{slot_id}")
+    async def remove_slot(slot_id: str):
+        _ensure_not_killed()
+        if not planner.delete_free_slot(slot_id):
+            raise HTTPException(status_code=404, detail=f"Slot not found: {slot_id}")
+        return {"deleted": slot_id}
+
+    @router.get("/plan")
+    async def get_daily_plan(date: Optional[str] = None):
+        sched = _open_sched_store()
+        try:
+            plan = planner.build_daily_plan(date, scheduler_store=sched)
+            return plan.to_dict()
+        finally:
+            sched.close()
+
+    @router.get("/briefing")
+    async def get_grounded_briefing(date: Optional[str] = None):
+        sched = _open_sched_store()
+        try:
+            briefing = planner.build_grounded_briefing(date, scheduler_store=sched)
+            return briefing.to_dict()
+        finally:
+            sched.close()
+
+    @router.post("/checkin")
+    async def run_evening_checkin(body: EveningCheckinRequest):
+        _ensure_not_killed()
+        sched = _open_sched_store()
+        try:
+            res = planner.evening_checkin(
+                body.checkin_date,
+                done_ids=body.done_ids,
+                not_done_ids=body.not_done_ids,
+                scheduler_store=sched,
+                notes=body.notes,
+            )
+            return res.to_dict()
+        finally:
+            sched.close()
 
     return router

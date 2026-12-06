@@ -77,6 +77,15 @@ class ImageGenerateTool(BaseTool):
 
         provider = params.get("provider", "openai")
         output_path = params.get("output_path")
+        if output_path:
+            from openjarvis.security.file_policy import protected_path_reason
+
+            if reason := protected_path_reason(str(output_path)):
+                return ToolResult(
+                    tool_name=self.spec.name,
+                    success=False,
+                    content=f"Access denied (N5): cannot write output to {reason}.",
+                )
 
         if provider != "openai":
             return ToolResult(

@@ -76,6 +76,9 @@ class FileWriteTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        blocked = self._kill_switch_blocked()
+        if blocked is not None:
+            return blocked
         file_path = params.get("path", "")
         if not file_path:
             return ToolResult(
@@ -107,8 +110,18 @@ class FileWriteTool(BaseTool):
             # A relative name means "inside the sandbox", not the process cwd.
             path = self._allowed_dirs[0] / path
 
-        # Block sensitive files (secrets, credentials, keys)
-        from openjarvis.security.file_policy import is_sensitive_file
+        # Block protected system files / package source (N5) and sensitive files
+        from openjarvis.security.file_policy import (
+            is_sensitive_file,
+            protected_path_reason,
+        )
+
+        if reason := protected_path_reason(path):
+            return ToolResult(
+                tool_name="file_write",
+                content=f"Access denied (N5): cannot modify {reason}.",
+                success=False,
+            )
 
         if is_sensitive_file(path):
             return ToolResult(

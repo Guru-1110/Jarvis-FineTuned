@@ -53,6 +53,7 @@ def _to_messages(chat_messages) -> list[Message]:
                 ]
                 or None,
                 tool_call_id=m.tool_call_id,
+                metadata=dict(getattr(m, "metadata", None) or {}),
             )
         )
     return messages
@@ -98,19 +99,35 @@ def _ensure_identity_prompt(messages: list[Message], app_config) -> list[Message
     )
 
     prompt = ""
+    has_local_persona_data = False
     if not caller_supplied_system and not identity_already_applied:
         try:
+            from pathlib import Path as _Path
+
             cfg = app_config
             if cfg is None:
                 from openjarvis.core.config import load_config
 
                 cfg = load_config()
 
+            mem_cfg = getattr(cfg, "memory_files", None)
+            if mem_cfg is not None:
+                for _attr in ("soul_path", "memory_path", "user_path"):
+                    _val = getattr(mem_cfg, _attr, "")
+                    if _val and _Path(_val).is_file():
+                        if (
+                            _Path(_val)
+                            .read_text(encoding="utf-8", errors="ignore")
+                            .strip()
+                        ):
+                            has_local_persona_data = True
+                            break
+
             from openjarvis.prompt.builder import SystemPromptBuilder
 
             builder = SystemPromptBuilder(
                 agent_template=cfg.agent.default_system_prompt or "",
-                memory_files_config=getattr(cfg, "memory_files", None),
+                memory_files_config=mem_cfg,
                 system_prompt_config=getattr(cfg, "system_prompt", None),
             )
             prompt = builder.build()
@@ -146,10 +163,19 @@ def _ensure_identity_prompt(messages: list[Message], app_config) -> list[Message
             metadata=metadata,
         )
     else:
+        identity_meta: dict[str, Any] = {"openjarvis_identity_prompt": True}
+        if has_local_persona_data:
+            identity_meta["data_class"] = "local_only"
+        elif non_system_messages and all(
+            str((m.metadata or {}).get("data_class", "")).strip().lower()
+            == "cloud_safe"
+            for m in non_system_messages
+        ):
+            identity_meta["data_class"] = "cloud_safe"
         combined_system = Message(
             role=Role.SYSTEM,
             content=prompt,
-            metadata={"openjarvis_identity_prompt": True},
+            metadata=identity_meta,
         )
 
     return [combined_system, *non_system_messages]
@@ -213,7 +239,16 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 from openjarvis.server.models import ChatMessage
 
                 new_msgs = []
-                for msg in enriched:
+                orig_by_role = [(m.role.value, m.content) for m in messages]
+                for idx, msg in enumerate(enriched):
+                    meta = dict(getattr(msg, "metadata", None) or {})
+                    # Memory/fact injection adds private local data: mark local_only.
+                    if (
+                        len(enriched) != len(messages)
+                        or idx >= len(orig_by_role)
+                        or (msg.role.value, msg.content) != orig_by_role[idx]
+                    ):
+                        meta["data_class"] = "local_only"
                     new_msgs.append(
                         ChatMessage(
                             role=msg.role.value,
@@ -232,6 +267,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                             ]
                             or None,
                             tool_call_id=getattr(msg, "tool_call_id", None),
+                            metadata=meta or None,
                         )
                     )
                 request_body.messages = new_msgs
@@ -275,6 +311,31 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 exc_info=True,
             )
 
+    # N6: Unconditional fail-closed Local-only cloud boundary before dispatch.
+    audit_logger = getattr(request.app.state, "audit_logger", None)
+    route_bus = getattr(request.app.state, "bus", None)
+    route_messages = _to_messages(request_body.messages)
+    if not use_server_agent:
+        route_messages = _ensure_identity_prompt(route_messages, config)
+    try:
+        from openjarvis.security.boundary import SecurityBlockError
+
+        await asyncio.to_thread(
+            _enforce_route_cloud_egress,
+            route_messages,
+            model=model,
+            engine=engine,
+            check_stream_fallback=(
+                bool(request_body.stream)
+                and not request_body.tools
+                and not use_server_agent
+            ),
+            audit_logger=audit_logger,
+            bus=route_bus,
+        )
+    except SecurityBlockError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
     if request_body.stream:
         # When the client passes `tools`, stream the model's raw
         # OpenAI-compat function-calling decision directly from the engine
@@ -294,8 +355,9 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 request_body,
                 complexity_info,
                 app_config=config,
-                bus=getattr(request.app.state, "bus", None),
+                bus=route_bus,
                 memory_service=getattr(request.app.state, "memory_service", None),
+                audit_logger=audit_logger,
             )
         if use_server_agent:
             return await _handle_agent_stream(
@@ -304,7 +366,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 request_body,
                 complexity_info,
                 trace_store=getattr(request.app.state, "trace_store", None),
-                bus=getattr(request.app.state, "bus", None),
+                bus=route_bus,
                 memory_service=getattr(request.app.state, "memory_service", None),
             )
         return await _handle_stream(
@@ -314,8 +376,9 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
             complexity_info,
             trace_store=getattr(request.app.state, "trace_store", None),
             app_config=config,
-            bus=getattr(request.app.state, "bus", None),
+            bus=route_bus,
             memory_service=getattr(request.app.state, "memory_service", None),
+            audit_logger=audit_logger,
         )
 
     # Non-streaming: use agent if available, otherwise direct engine call.
@@ -349,7 +412,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
             bus=getattr(request.app.state, "bus", None),
         )
     else:
-        bus = getattr(request.app.state, "bus", None)
+        bus = route_bus
         response = await asyncio.to_thread(
             _handle_direct,
             engine,
@@ -358,6 +421,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
             bus=bus,
             complexity_info=complexity_info,
             app_config=config,
+            audit_logger=audit_logger,
         )
 
     # Hand the completed exchange to the background memory service.
@@ -514,6 +578,48 @@ def _uses_direct_cloud_router(engine: Any, model: str) -> bool:
     return not _local_engine_advertises(engine, model)
 
 
+def _enforce_route_cloud_egress(
+    messages: list[Message],
+    *,
+    model: str,
+    engine: Any,
+    check_stream_fallback: bool = False,
+    audit_logger: Any = None,
+    bus: Any = None,
+) -> None:
+    """Enforce N6 cloud boundary through the single security.boundary choke point."""
+    from openjarvis.security.boundary import (
+        _unwrap_engine_chain,
+        enforce_cloud_egress,
+    )
+
+    resolved_cloud: bool | None = None
+    if _uses_direct_cloud_router(engine, model):
+        resolved_cloud = True
+    elif check_stream_fallback:
+        try:
+            from openjarvis.engine.multi import MultiEngine
+
+            for node in _unwrap_engine_chain(engine):
+                if isinstance(node, MultiEngine):
+                    routed = node._engine_for(model)
+                    if routed is not None and getattr(routed, "is_cloud", False):
+                        resolved_cloud = False
+                    break
+        except Exception:
+            pass
+
+    enforce_cloud_egress(
+        messages,
+        model=model,
+        engine=engine,
+        destination="server.routes",
+        is_cloud_target=resolved_cloud,
+        audit_logger=audit_logger,
+        bus=bus,
+    )
+
+
 def _handle_direct(
     engine,
     model: str,
@@ -521,10 +627,18 @@ def _handle_direct(
     bus=None,
     complexity_info=None,
     app_config=None,
+    audit_logger=None,
 ) -> ChatCompletionResponse:
     """Direct engine call without agent."""
     messages = _to_messages(req.messages)
     messages = _ensure_identity_prompt(messages, app_config)
+    _enforce_route_cloud_egress(
+        messages,
+        model=model,
+        engine=engine,
+        audit_logger=audit_logger,
+        bus=bus,
+    )
     kwargs: dict[str, Any] = {}
     if req.tools:
         kwargs["tools"] = req.tools
@@ -846,6 +960,7 @@ async def _handle_stream_tools(
     app_config=None,
     bus=None,
     memory_service=None,
+    audit_logger=None,
 ):
     """Stream a raw OpenAI-compat function-calling response via SSE.
 
@@ -862,8 +977,26 @@ async def _handle_stream_tools(
     """
     messages = _to_messages(req.messages)
     messages = _ensure_identity_prompt(messages, app_config)
+    await asyncio.to_thread(
+        _enforce_route_cloud_egress,
+        messages,
+        model=model,
+        engine=engine,
+        audit_logger=audit_logger,
+        bus=bus,
+    )
     chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
     use_cloud = await asyncio.to_thread(_uses_direct_cloud_router, engine, model)
+    if use_cloud:
+        await asyncio.to_thread(
+            _enforce_route_cloud_egress,
+            messages,
+            model=model,
+            engine=engine,
+            is_cloud_target=True,
+            audit_logger=audit_logger,
+            bus=bus,
+        )
     telemetry_engine = (
         "cloud" if use_cloud else (_engine_key_for_model(engine, model) or "ollama")
     )
@@ -977,6 +1110,7 @@ async def _handle_stream(
     app_config=None,
     bus=None,
     memory_service=None,
+    audit_logger=None,
 ):
     """Stream response using SSE format.
 
@@ -1003,6 +1137,15 @@ async def _handle_stream(
     # Route directly to the right backend — bypasses engine routing entirely
     # so broken MultiEngine state can never misdirect requests.
     use_cloud = await asyncio.to_thread(_uses_direct_cloud_router, engine, model)
+    await asyncio.to_thread(
+        _enforce_route_cloud_egress,
+        messages,
+        model=model,
+        engine=engine,
+        check_stream_fallback=not use_cloud,
+        audit_logger=audit_logger,
+        bus=bus,
+    )
     telemetry_engine = (
         "cloud" if use_cloud else (_engine_key_for_model(engine, model) or "ollama")
     )
@@ -1033,9 +1176,12 @@ async def _handle_stream(
             # confusion), which is detected by checking the routed engine's
             # is_cloud attribute.
             if use_cloud:
-                token_iter = stream_cloud(
-                    model, messages, req.temperature, req.max_tokens
-                )
+                from openjarvis.security.boundary import cloud_audit_scope
+
+                with cloud_audit_scope(audit_logger):
+                    token_iter = stream_cloud(
+                        model, messages, req.temperature, req.max_tokens
+                    )
             else:
                 # Use engine.stream() by default (preserves mock-engine
                 # compatibility in tests).  Only fall back to stream_local()

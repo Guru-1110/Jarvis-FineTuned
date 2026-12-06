@@ -32,7 +32,19 @@ class QueryOrchestrator:
         prior_messages: Optional[List[Message]] = None,
     ) -> Dict[str, Any]:
         """Execute a query through the system and return a result dict."""
+        from openjarvis.security.kill_switch import get_kill_switch
+
         s = self._system
+        if get_kill_switch().is_engaged():
+            return {
+                "content": "Paused: global kill switch is engaged.",
+                "usage": {},
+                "model": s.model,
+                "engine": s.engine_key,
+                "paused": True,
+                "paused_by_kill_switch": True,
+                "reason": "KILL_SWITCH",
+            }
         if temperature is None:
             temperature = s.config.intelligence.temperature
         if max_tokens is None:

@@ -9,6 +9,7 @@ base for agents that accept tools.
 from __future__ import annotations
 
 import re
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -66,6 +67,44 @@ class BaseAgent(ABC):
     required_capabilities: tuple[str, ...] = ()
     uses_direct_operations: bool = False
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        raw_run = cls.__dict__.get("run")
+        if (
+            raw_run is not None
+            and callable(raw_run)
+            and not getattr(raw_run, "_n5_capability_scoped", False)
+        ):
+            import functools
+            import inspect
+
+            if inspect.iscoroutinefunction(raw_run):
+
+                @functools.wraps(raw_run)
+                async def _scoped_async_run(self: Any, *args: Any, **rk: Any) -> Any:
+                    from openjarvis.security.capabilities import (
+                        capability_runtime_scope,
+                    )
+
+                    with capability_runtime_scope():
+                        return await raw_run(self, *args, **rk)
+
+                _scoped_async_run._n5_capability_scoped = True  # type: ignore[attr-defined]
+                setattr(cls, "run", _scoped_async_run)
+            else:
+
+                @functools.wraps(raw_run)
+                def _scoped_sync_run(self: Any, *args: Any, **rk: Any) -> Any:
+                    from openjarvis.security.capabilities import (
+                        capability_runtime_scope,
+                    )
+
+                    with capability_runtime_scope():
+                        return raw_run(self, *args, **rk)
+
+                _scoped_sync_run._n5_capability_scoped = True  # type: ignore[attr-defined]
+                setattr(cls, "run", _scoped_sync_run)
+
     def __init__(
         self,
         engine: InferenceEngine,
@@ -79,6 +118,7 @@ class BaseAgent(ABC):
         capability_policy: Optional[Any] = None,
         rate_limiter: Optional[Any] = None,
         agent_id: Optional[str] = None,
+        kill_switch: Optional[Any] = None,
     ) -> None:
         self._engine = engine
         self._model = model
@@ -88,6 +128,7 @@ class BaseAgent(ABC):
         self._capability_policy = capability_policy
         self._rate_limiter = rate_limiter
         self._runtime_agent_id = agent_id or getattr(self, "agent_id", "")
+        self._kill_switch = kill_switch
 
         # Three-tier resolution: explicit arg > config > class default > hardcoded
         if temperature is not None and max_tokens is not None:
@@ -161,6 +202,99 @@ class BaseAgent(ABC):
             capability_policy=self._capability_policy,
             rate_limiter=self._rate_limiter,
             agent_id=self._runtime_agent_id,
+        )
+
+    def _effective_kill_switch(self) -> Any:
+        if self._kill_switch is not None:
+            return self._kill_switch
+        from openjarvis.security.kill_switch import get_kill_switch
+
+        return get_kill_switch()
+
+    def _is_kill_switch_engaged(self) -> bool:
+        return bool(self._effective_kill_switch().is_engaged())
+
+    def _check_kill_switch_pause(
+        self,
+        *,
+        turns: int = 0,
+        tool_results: Optional[List[ToolResult]] = None,
+        messages: Optional[List[Any]] = None,
+        context: Optional[AgentContext] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        tick_id: str = "",
+    ) -> Optional[AgentResult]:
+        """Pause cleanly at a step boundary and checkpoint if kill switch is active."""
+        ks = self._effective_kill_switch()
+        if not ks.is_engaged():
+            return None
+
+        from openjarvis.security.types import redact
+
+        msg_snapshots = []
+        for m in (messages or [])[-20:]:
+            role = getattr(m, "role", "")
+            role_val = role.value if hasattr(role, "value") else str(role)
+            content_val = str(
+                redact(str(getattr(m, "content", "") or ""), max_length=512)
+            )
+            msg_snapshots.append({"role": role_val, "content": content_val})
+
+        aid = self._runtime_agent_id or getattr(self, "agent_id", "")
+        checkpoint_payload: Dict[str, Any] = {
+            "agent_id": aid,
+            "turns": turns,
+            "messages": msg_snapshots,
+            "tool_results_count": len(tool_results or []),
+            "saved_at": time.time(),
+            "paused_by": "kill_switch",
+        }
+        ctx_meta = context.metadata if context is not None else {}
+        ckpt_cb = ctx_meta.get("checkpoint_callback")
+        if callable(ckpt_cb):
+            try:
+                ckpt_cb(checkpoint_payload)
+            except Exception:
+                pass
+        mgr = ctx_meta.get("agent_manager")
+        mgr_aid = str(ctx_meta.get("agent_id") or aid)
+        if mgr is not None and mgr_aid:
+            try:
+                mgr.save_checkpoint(
+                    mgr_aid,
+                    tick_id or f"killswitch-{int(time.time() * 1000)}",
+                    {"turns": turns, "messages": msg_snapshots},
+                    {"paused_by": "kill_switch"},
+                )
+                mgr.pause_agent(mgr_aid)
+            except Exception:
+                pass
+
+        if self._bus:
+            self._bus.publish(
+                EventType.AGENT_CHECKPOINT_SAVED,
+                {
+                    "agent_id": aid,
+                    "turns": turns,
+                    "paused_by": "kill_switch",
+                },
+            )
+        self._emit_turn_end(turns=turns, paused=True, reason="KILL_SWITCH")
+        paused_meta = dict(metadata or {})
+        paused_meta.update(
+            {
+                "status": "PAUSED",
+                "paused": True,
+                "paused_by_kill_switch": True,
+                "reason": "KILL_SWITCH",
+                "checkpoint": checkpoint_payload,
+            }
+        )
+        return AgentResult(
+            content="Agent run paused: kill switch engaged.",
+            tool_results=list(tool_results or []),
+            turns=turns,
+            metadata=paused_meta,
         )
 
     def _emit_turn_start(self, input: str) -> None:
@@ -428,6 +562,7 @@ class ToolUsingAgent(BaseAgent):
         confirm_callback: Optional[Any] = None,
         skill_few_shot_examples: Optional[List[str]] = None,
         prompt_builder: Optional[Any] = None,
+        kill_switch: Optional[Any] = None,
     ) -> None:
         super().__init__(
             engine,
@@ -439,6 +574,7 @@ class ToolUsingAgent(BaseAgent):
             capability_policy=capability_policy,
             rate_limiter=rate_limiter,
             agent_id=agent_id,
+            kill_switch=kill_switch,
         )
         from openjarvis.tools._stubs import ToolExecutor
 
@@ -455,6 +591,7 @@ class ToolUsingAgent(BaseAgent):
             interactive=interactive,
             confirm_callback=confirm_callback,
             rate_limiter=rate_limiter,
+            kill_switch=kill_switch,
         )
         # Resolve max_turns: explicit arg > config > class default > 10
         if max_turns is not None:
@@ -508,15 +645,42 @@ class ToolUsingAgent(BaseAgent):
             context,
             system_prompt=system_prompt,
         )
-        self._begin_tool_session_from_messages(messages)
+        self._begin_tool_session_from_messages(messages, context=context)
         return messages
 
-    def _begin_tool_session_from_messages(self, messages: List[Message]) -> None:
-        """Seed executor taint from the complete conversation for this run."""
+    def _begin_tool_session_from_messages(
+        self,
+        messages: List[Message],
+        context: Optional[AgentContext] = None,
+    ) -> None:
+        """Seed executor taint from conversation messages and context for this run."""
         executor = getattr(self, "_executor", None)
         if executor is not None:
-            executor.begin_session(
-                [message.text for message in messages if message.text]
+            try:
+                executor.begin_session(
+                    [message.text for message in messages if message.text],
+                    context=context,
+                )
+            except TypeError:
+                executor.begin_session(
+                    [message.text for message in messages if message.text]
+                )
+
+    def _refresh_system_tool_descriptions(
+        self,
+        messages: List[Message],
+        render_system_prompt: Any,
+    ) -> None:
+        """Update leading system message if tainted run stripped exposed tools."""
+        executor = getattr(self, "_executor", None)
+        if executor is None or not getattr(executor, "is_tainted", False):
+            return
+        updated_prompt = render_system_prompt(executor.exposed_tools())
+        if messages and messages[0].role == Role.SYSTEM:
+            messages[0] = Message(
+                role=Role.SYSTEM,
+                content=updated_prompt,
+                metadata=dict(messages[0].metadata),
             )
 
 

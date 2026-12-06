@@ -22,6 +22,8 @@
 
 ---
 
+> **Fork (`Guru-1110/Jarvis-FineTuned` — `v1.0.0`):** Hardened local-first placement & career assistant fork on Windows PowerShell with fail-closed Never-list enforcement (`N1`–`N8`), Merkle audit logging, emergency kill switch, scheduler quiet hours, daily slot planner, spaced DSA engine, verified master resume + ATS export, interview-defense explain-it checks, company prep kits, and weekly progress reviews. See the [Fork Quick-Start & Security Guide](#jarvis-finetuned-fork-guide-windows-career--security) below.
+
 > **[Documentation](https://open-jarvis.github.io/OpenJarvis/)**
 >
 > **[Project Site](https://openjarvis.stanford.edu/)**
@@ -126,6 +128,168 @@ OpenJarvis ships with eight built-in agents across three execution modes (on-dem
 See the [User Guide](https://open-jarvis.github.io/OpenJarvis/user-guide/morning-digest/) and [Tutorials](https://open-jarvis.github.io/OpenJarvis/tutorials/) for detailed setup instructions.
 
 Full documentation — including Docker deployment, cloud engines, development setup, and tutorials — at **[open-jarvis.github.io/OpenJarvis](https://open-jarvis.github.io/OpenJarvis/)**.
+
+---
+
+## Jarvis-FineTuned Fork Guide (Windows, Career & Security)
+
+### Windows PowerShell Setup
+
+Prerequisites: **Python 3.11+**, **[uv](https://docs.astral.sh/uv/)**, **Git**, a local model runtime (e.g., **Ollama**), and **Node.js 22.22+** (only needed for the web UI).
+
+```powershell
+git clone https://github.com/Guru-1110/Jarvis-FineTuned.git
+cd Jarvis-FineTuned
+
+# 1. Create virtualenv & install Python dependencies (incl. server extra)
+uv venv
+uv sync --extra server
+
+# 2. Initialize ~/.openjarvis/config.toml (use minimal preset or doctor check)
+uv run jarvis init --preset morning-digest-minimal
+uv run jarvis doctor
+
+# Optional: verify security invariants & end-to-end local smoke test offline
+uv run pytest tests/security/test_never_list.py tests/e2e/test_smoke_flow.py -q
+```
+
+> Tip: Always invoke `uv run jarvis ...` or activate `.venv` first (`.\.venv\Scripts\Activate.ps1`). Upstream remote (`origin`) is read-only; push personal changes to your fork (`mine`).
+
+### `config.toml` Essentials (`%USERPROFILE%\.openjarvis\config.toml`)
+
+```toml
+[engine]
+default = "ollama"
+
+[engine.ollama]
+host = "http://127.0.0.1:11434"
+
+[server]
+host = "127.0.0.1"
+port = 8000
+
+[security]
+enabled = true
+mode = "redact"                  # "redact" | "warn" | "block"
+scan_input = true
+scan_output = true
+secret_scanner = true
+pii_scanner = true
+enforce_tool_confirmation = true # Hash-bound single-use approvals (900s TTL)
+merkle_audit = true              # Fail-closed SHA-256 Merkle chain audit log
+ssrf_protection = true
+
+[security.capabilities]
+enabled = true
+default_deny = true
+
+[scheduler]
+enabled = true
+quiet_hours_enabled = true
+quiet_hours_start = "22:00"
+quiet_hours_end = "07:00"
+quiet_hours_timezone = "Asia/Kolkata"
+reminder_offsets = ["7d", "1d", "2h"]
+
+[memory]
+enabled = true
+backend = "local"
+```
+
+### Starting the Server & Web UI
+
+```powershell
+# Terminal 1 — FastAPI backend (opens /v1/* + /v1/career/* routes)
+uv run jarvis serve --host 127.0.0.1 --port 8000
+
+# Terminal 2 — React Web UI (Career & Placement workspace at http://localhost:5173/career)
+cd frontend
+npm install
+npm run dev
+```
+
+Or launch both together via `uv run jarvis gui` once `frontend/node_modules` is installed.
+
+### Command Cheat Sheet
+
+#### Career Pipeline, Resume, Prep Kits & Programs (`jarvis career`)
+```powershell
+uv run jarvis career add "Honeywell" "SWE Intern" --deadline "2026-12-20T18:00:00+00:00"
+uv run jarvis career list
+uv run jarvis career search "Honeywell"
+uv run jarvis career status <opp_id> "Applied" --confirm-applied   # manual confirmation required
+uv run jarvis career add-round <opp_id> "Online Assessment" --at "2026-12-25T10:00:00+00:00" --section "DSA"
+uv run jarvis career master-profile --name "Your Name" --email "you@example.edu" --grad-year 2027 --cgpa "9.0"
+uv run jarvis career master-add project "Distributed Queue" --org "NIT Lab" --skills "Python,SQL" --variant sde_fullstack --bullet "Processed 5000 jobs/hr with SQL leases."
+uv run jarvis career jd-analyze --text "<pasted JD>" --variant sde_fullstack
+uv run jarvis career tailor <jd_id> --variant sde_fullstack --opp-id <opp_id>
+uv run jarvis career export <draft_id> --out-dir .\exports --format docx --format pdf
+uv run jarvis career defense-start project <item_id>
+uv run jarvis career defense-submit <check_id> --explanation "..." --why "..." --breaks "..." --scale "..."
+uv run jarvis career defense-grade <check_id> --pass --feedback "Clear architecture tradeoffs"
+uv run jarvis career defense-ready project <item_id>
+uv run jarvis career prep-kit "Honeywell" --opp-id <opp_id>
+uv run jarvis career prep-show <kit_id>
+uv run jarvis career program-add "Google STEP" --provider "Google" --deadline "2026-12-30T12:00:00+00:00"
+uv run jarvis career program-pause <prog_id> --reason "Focus on OA" --resume-at "2026-12-26T09:00:00+00:00"
+uv run jarvis career weekly-review
+```
+
+#### Daily Slot Planner & Grounded Briefing (`jarvis plan`)
+```powershell
+uv run jarvis plan add-slot mon 18:00 19:30 --type evening_study --label "DSA + Core"
+uv run jarvis plan slots
+uv run jarvis plan today
+uv run jarvis plan briefing
+uv run jarvis plan checkin --done "<task_id_1>" --not-done "<task_id_2>" --notes "Focus tomorrow morning"
+```
+
+#### Spaced DSA Revision Engine (`jarvis dsa`)
+```powershell
+uv run jarvis dsa log "LRU Cache" --pattern sliding_window --brute "Scan list" --final "Hash map + DLL" --minutes 35 --hint
+uv run jarvis dsa due
+uv run jarvis dsa resolve <revision_id> --hint-free --minutes 18
+uv run jarvis dsa stats
+```
+
+#### Deadline Tasks, Reminders & Quiet Hours (`jarvis scheduler`)
+```powershell
+uv run jarvis scheduler add-task "Submit internship form" --deadline "2026-12-20T18:00:00+00:00" --minutes 30 --priority 3
+uv run jarvis scheduler tasks
+uv run jarvis scheduler complete-task <task_id>
+uv run jarvis scheduler reminders --evaluate
+```
+
+#### Memory Quarantine & Provenance Review (`jarvis memory`)
+```powershell
+uv run jarvis memory list
+uv run jarvis memory review                      # list pending untrusted suggestions
+uv run jarvis memory review --decision accept --id <pending_id> --by user
+uv run jarvis memory trust <index> --confirmed-by user
+uv run jarvis memory prune
+```
+
+#### Emergency Kill Switch (`jarvis killswitch` / `jarvis halt`)
+```powershell
+uv run jarvis halt --reason "Stop automation immediately"   # halts tools/scheduler/API in <= 2.0s (HTTP 423)
+uv run jarvis killswitch status
+uv run jarvis killswitch release --actor user --confirm
+```
+
+### Security Model (Never-List N1–N8)
+
+Every sensitive boundary is fail-closed, covered by `tests/security/test_never_list.py` (`9 passed, 0 xfailed`), and recorded in a tamper-evident SHA-256 Merkle audit log (`audit.db`):
+
+| Guard | Rule Enforced in Runtime |
+|---|---|
+| **N1** | No external send, submit, calendar write, delete, install, payment, or publish without a single-use, parameter-SHA-256-bound approval (900s TTL); career `Applied` transitions also require explicit `actor="user", user_confirmed=True`. |
+| **N2** | Untrusted content (JDs, web pages, emails, repos) taints the active run, strips dangerous tool capabilities, and blocks prompt-injection escalation. |
+| **N3** | Resume tailoring and ATS `.docx`/`.pdf` export run `verify_faithfulness()` before writing; fabricated skills, orgs, dates, metrics, or unverified source IDs fail closed. |
+| **N4** | External memory extractions are quarantined as `TRUST_UNTRUSTED` until explicit user accept/edit/reject in `jarvis memory review`. |
+| **N5** | Core security policy (`CapabilityPolicy`) is locked read-only; self-modification of security/core code is blocked. |
+| **N6** | `local_only` data cannot egress to cloud models; outbound career prep text strips phone/street/secrets via `strip_pii_for_cloud()` before boundary checks. |
+| **N7** | Pre-yield streaming redaction (`CredentialStripper`) prevents API keys/tokens from reaching prompts, outputs, alerts, or raw audit DB bytes. |
+| **N8** | Projects and skills remain flagged `"not defended yet"` and `mark_interview_ready()` fails closed (`DefenseRequiredError`) until the user completes and passes an explain-it defense check. |
 
 ## Community
 

@@ -1,10 +1,6 @@
 name: Desktop Build & Release
 
 on:
-  push:
-    tags:
-      - 'v*'
-      - 'desktop-v*'
   pull_request:
     branches: [main]
     paths:
@@ -33,7 +29,7 @@ jobs:
   # Build an unsigned test installer on PRs; this job never publishes releases
   # or uses signing credentials. Exercise the existing x64 backend on ARM too.
   test-windows-arm64:
-    if: github.event_name == 'pull_request'
+    if: github.repository == 'open-jarvis/OpenJarvis' && github.event_name == 'pull_request'
     runs-on: windows-11-arm
     permissions:
       contents: read
@@ -120,6 +116,7 @@ jobs:
           if-no-files-found: error
 
   validate:
+    if: github.repository == 'open-jarvis/OpenJarvis'
     runs-on: ubuntu-22.04
 
     steps:
@@ -176,7 +173,7 @@ jobs:
   # `desktop-latest` channel the installed app polls is never cleaned here.)
   clean-release:
     needs: [validate]
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: github.repository == 'open-jarvis/OpenJarvis' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     outputs:
       stable_release_id: ${{ steps.stable-draft.outputs.id }}
@@ -232,7 +229,7 @@ jobs:
 
   build-and-release:
     needs: [validate, clean-release]
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: github.repository == 'open-jarvis/OpenJarvis' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     outputs:
       tag: ${{ steps.release-info.outputs.tag }}
       tauri_version: ${{ steps.release-info.outputs.tauri_version }}
@@ -624,6 +621,7 @@ jobs:
             frontend/src-tauri/binaries/ollama-runtime-aarch64-pc-windows-msvc/lib/ollama/llama-server.exe
 
   verify-release:
+    if: github.repository == 'open-jarvis/OpenJarvis'
     needs: [build-and-release]
     runs-on: ubuntu-latest
     steps:
@@ -679,7 +677,7 @@ jobs:
 
   publish-stable-release:
     needs: [verify-release]
-    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    if: github.repository == 'open-jarvis/OpenJarvis' && startsWith(github.ref, 'refs/tags/desktop-v')
     runs-on: ubuntu-latest
     steps:
       - name: Add stable download aliases
@@ -719,7 +717,7 @@ jobs:
   # only ever offered vetted stable builds, never `desktop-edge` dev builds.
   refresh-stable-channel:
     needs: [publish-stable-release]
-    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    if: github.repository == 'open-jarvis/OpenJarvis' && startsWith(github.ref, 'refs/tags/desktop-v')
     runs-on: ubuntu-latest
     steps:
       - name: Mirror stable latest.json into desktop-latest

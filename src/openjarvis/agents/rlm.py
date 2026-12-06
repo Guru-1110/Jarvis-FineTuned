@@ -167,6 +167,7 @@ class RLMAgent(ToolUsingAgent):
         capability_policy: Optional[Any] = None,
         agent_id: Optional[str] = None,
         rate_limiter: Optional[Any] = None,
+        kill_switch: Optional[Any] = None,
     ) -> None:
         super().__init__(
             engine,
@@ -181,6 +182,7 @@ class RLMAgent(ToolUsingAgent):
             capability_policy=capability_policy,
             agent_id=agent_id,
             rate_limiter=rate_limiter,
+            kill_switch=kill_switch,
         )
         self._runtime_bus = bus
         self._runtime_capability_policy = capability_policy
@@ -212,14 +214,21 @@ class RLMAgent(ToolUsingAgent):
             return denied
         self._emit_turn_start(input)
 
-        # Build system prompt with tool section
-        if self._tools:
+        # Build system prompt with exposed tools (strip unsafe caps if tainted)
+        if context is not None and self._executor is not None:
+            self._executor.begin_session([input], context=context)
+        exposed = (
+            self._executor.exposed_tools()
+            if self._executor is not None
+            else list(self._tools)
+        )
+        if exposed:
             tool_section = (
                 "## Available Tools\n\n"
                 "These tools are available to the sub-LM via "
                 "llm_query(). When writing prompts for llm_query(), "
                 "you can instruct it to use these tools:\n\n"
-                + build_tool_descriptions(self._tools)
+                + build_tool_descriptions(exposed)
                 + "\n\n"
             )
         else:
@@ -253,6 +262,7 @@ class RLMAgent(ToolUsingAgent):
             agent_id=self._runtime_agent_id,
             interactive=self._runtime_interactive,
             confirm_callback=self._runtime_confirm_callback,
+            kill_switch=self._effective_kill_switch(),
         )
 
         # Resolve context and inject into REPL
@@ -286,6 +296,15 @@ class RLMAgent(ToolUsingAgent):
 
         try:
             for _turn in range(self._max_turns):
+                paused = self._check_kill_switch_pause(
+                    turns=turns,
+                    tool_results=all_tool_results,
+                    messages=messages,
+                    context=context,
+                    metadata=total_usage,
+                )
+                if paused is not None:
+                    return paused
                 turns += 1
 
                 result = self._generate(messages)
@@ -310,6 +329,10 @@ class RLMAgent(ToolUsingAgent):
                         metadata=total_usage,
                     )
 
+                # Sync external taint from parent executor into REPL executor
+                if self._executor is not None:
+                    repl_executor.sync_taint_from(self._executor)
+
                 # Execute code in REPL
                 repl_result = repl_executor.execute(
                     ToolCall(
@@ -318,6 +341,8 @@ class RLMAgent(ToolUsingAgent):
                         arguments=json.dumps({"code": code}),
                     )
                 )
+                if self._executor is not None:
+                    repl_executor.sync_taint_from(self._executor)
                 output = repl_result.content
 
                 if self._repl_tool_results:
@@ -370,6 +395,8 @@ class RLMAgent(ToolUsingAgent):
         If the sub-LM returns tool_calls, execute one round of tool
         resolution before returning the final text.
         """
+        if self._is_kill_switch_engaged():
+            return "Paused: kill switch engaged."
         messages = [Message(role=Role.USER, content=prompt)]
         result = self._engine.generate(
             messages,
