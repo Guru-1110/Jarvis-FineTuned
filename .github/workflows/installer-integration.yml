@@ -13,6 +13,7 @@ on:
 jobs:
   container-matrix:
     name: ${{ matrix.image }}
+    if: github.repository == 'open-jarvis/OpenJarvis'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -81,6 +82,7 @@ jobs:
 
   macos:
     name: ${{ matrix.os }}
+    if: github.repository == 'open-jarvis/OpenJarvis'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

@@ -30,16 +30,18 @@ jobs:
     # write-level association (OWNER / MEMBER / COLLABORATOR). External /
     # first-time contributors cannot trigger the key; maintainers are unaffected.
     if: |
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'issue_comment' &&
-       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
-       github.event.issue.pull_request &&
-       contains(github.event.comment.body, '@claude') &&
-       github.actor != 'claude[bot]') ||
-      (github.event_name == 'pull_request_review_comment' &&
-       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
-       contains(github.event.comment.body, '@claude') &&
-       github.actor != 'claude[bot]')
+      github.repository == 'open-jarvis/OpenJarvis' && (
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'issue_comment' &&
+         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
+         github.event.issue.pull_request &&
+         contains(github.event.comment.body, '@claude') &&
+         github.actor != 'claude[bot]') ||
+        (github.event_name == 'pull_request_review_comment' &&
+         contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association) &&
+         contains(github.event.comment.body, '@claude') &&
+         github.actor != 'claude[bot]')
+      )
     steps:
       - uses: actions/checkout@v7
 

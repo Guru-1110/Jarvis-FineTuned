@@ -10,7 +10,8 @@ permissions:
 jobs:
   assign:
     if: >-
-      !github.event.issue.pull_request
+      github.repository == 'open-jarvis/OpenJarvis'
+      && !github.event.issue.pull_request
       && contains(fromJSON('["take", "Take", "TAKE"]'), github.event.comment.body)
     runs-on: ubuntu-latest
     steps:
