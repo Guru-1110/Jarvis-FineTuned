@@ -1,0 +1,414 @@
+"""``jarvis career`` — F19–F21 Career tracker, master resume & tailoring CLI."""
+
+from __future__ import annotations
+
+import json
+from typing import List, Optional
+
+import click
+from rich.console import Console
+from rich.table import Table
+
+from openjarvis.career.exporter import ATSExporter, PageLimitExceededError
+from openjarvis.career.faithfulness import FaithfulnessViolationError
+from openjarvis.career.jd_analyzer import JDAnalyzer
+from openjarvis.career.master_resume import BASE_VARIANTS, MasterResumeStore
+from openjarvis.career.tailoring import TailoringEngine
+from openjarvis.career.tracker import PIPELINE_STAGES, CareerTrackerStore
+from openjarvis.security.boundary import SecurityBlockError
+
+
+def _open_tracker() -> CareerTrackerStore:
+    return CareerTrackerStore()
+
+
+def _open_master() -> MasterResumeStore:
+    return MasterResumeStore()
+
+
+def _open_jd_analyzer() -> JDAnalyzer:
+    return JDAnalyzer()
+
+
+def _open_tailoring() -> TailoringEngine:
+    return TailoringEngine()
+
+
+def _open_exporter() -> ATSExporter:
+    return ATSExporter()
+
+
+@click.group()
+def career() -> None:
+    """Career tracker, master resume, JD analysis & truthful tailoring."""
+
+
+@career.command("add")
+@click.argument("company")
+@click.argument("role")
+@click.option("--location", default="")
+@click.option("--eligibility", default="")
+@click.option("--grad-year", type=int, default=None)
+@click.option("--deadline", "deadline_at", default=None)
+@click.option("--link", default="")
+@click.option("--source", default="manual")
+@click.option(
+    "--status",
+    default="Discovered",
+    type=click.Choice(PIPELINE_STAGES, case_sensitive=False),
+)
+@click.option("--notes", default="")
+@click.option("--confirm-applied", is_flag=True, default=False)
+def career_add(
+    company: str,
+    role: str,
+    location: str,
+    eligibility: str,
+    grad_year: Optional[int],
+    deadline_at: Optional[str],
+    link: str,
+    source: str,
+    status: str,
+    notes: str,
+    confirm_applied: bool,
+) -> None:
+    """Track a new opportunity and auto-schedule deadline reminders."""
+    console = Console()
+    store = _open_tracker()
+    try:
+        opp = store.create_opportunity(
+            company,
+            role,
+            location=location,
+            eligibility=eligibility,
+            graduation_year=grad_year,
+            deadline_at=deadline_at,
+            link=link,
+            source=source,
+            status=status,
+            notes=notes,
+            actor="user",
+            user_confirmed=confirm_applied,
+        )
+        console.print(
+            f"[green]Added {opp.id}:[/green] {opp.company} — {opp.role} [{opp.status}]"
+        )
+        if opp.duplicate_warnings:
+            for w in opp.duplicate_warnings:
+                console.print(
+                    f"[yellow]Duplicate warning ({w['reason']}):[/yellow] "
+                    f"matches {w['existing_id']}"
+                )
+    except SecurityBlockError as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+
+
+@career.command("list")
+@click.option("--status", default=None)
+@click.option("--json-output", "as_json", is_flag=True, default=False)
+def career_list(status: Optional[str], as_json: bool) -> None:
+    """List tracked opportunities."""
+    console = Console()
+    store = _open_tracker()
+    try:
+        opps = store.list_opportunities(status=status)
+        if as_json:
+            click.echo(json.dumps([o.to_dict() for o in opps], indent=2))
+            return
+        table = Table(title="Tracked Opportunities")
+        table.add_column("ID")
+        table.add_column("Company")
+        table.add_column("Role")
+        table.add_column("Status")
+        table.add_column("Deadline")
+        for o in opps:
+            table.add_row(o.id, o.company, o.role, o.status, o.deadline_at or "-")
+        console.print(table)
+    finally:
+        store.close()
+
+
+@career.command("search")
+@click.argument("query")
+def career_search(query: str) -> None:
+    """Search opportunities using FTS5."""
+    store = _open_tracker()
+    try:
+        opps = store.search_opportunities(query)
+        click.echo(json.dumps([o.to_dict() for o in opps], indent=2))
+    finally:
+        store.close()
+
+
+@career.command("status")
+@click.argument("opp_id")
+@click.argument("new_status", type=click.Choice(PIPELINE_STAGES, case_sensitive=False))
+@click.option(
+    "--confirm-applied",
+    is_flag=True,
+    default=False,
+    help="Required explicit confirmation when marking status as Applied.",
+)
+@click.option("--notes", default=None)
+def career_status(
+    opp_id: str, new_status: str, confirm_applied: bool, notes: Optional[str]
+) -> None:
+    """Transition an opportunity pipeline status."""
+    console = Console()
+    store = _open_tracker()
+    try:
+        opp = store.transition_status(
+            opp_id,
+            new_status,
+            actor="user",
+            user_confirmed=confirm_applied,
+            notes=notes,
+        )
+        console.print(f"[green]{opp.id} -> {opp.status}[/green]")
+    except (KeyError, SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+
+
+@career.command("add-round")
+@click.argument("opp_id")
+@click.argument("round_name")
+@click.option("--at", "scheduled_at", default=None)
+@click.option("--mode", default="online")
+@click.option("--section", "sections", multiple=True)
+@click.option("--syllabus", "syllabus_link", default="")
+@click.option("--notes", default="")
+def career_add_round(
+    opp_id: str,
+    round_name: str,
+    scheduled_at: Optional[str],
+    mode: str,
+    sections: tuple[str, ...],
+    syllabus_link: str,
+    notes: str,
+) -> None:
+    """Add an assessment or interview round to an opportunity."""
+    console = Console()
+    store = _open_tracker()
+    try:
+        sec_list: List[str] = list(sections)
+        rnd = store.add_test_round(
+            opp_id,
+            round_name,
+            scheduled_at=scheduled_at,
+            mode=mode,
+            sections=sec_list,
+            syllabus_link=syllabus_link,
+            notes=notes,
+        )
+        console.print(
+            f"[green]Added round {rnd.id}:[/green] {rnd.round_name} ({rnd.mode}) "
+            f"sections={','.join(rnd.sections) or '-'}"
+        )
+    except (KeyError, SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+
+
+@career.command("rounds")
+@click.argument("opp_id", required=False)
+def career_rounds(opp_id: Optional[str]) -> None:
+    """List scheduled test/interview rounds."""
+    store = _open_tracker()
+    try:
+        items = store.list_test_rounds(opportunity_id=opp_id)
+        click.echo(json.dumps([r.to_dict() for r in items], indent=2))
+    finally:
+        store.close()
+
+
+@career.command("master-profile")
+@click.option("--name", required=True)
+@click.option("--email", default="")
+@click.option("--phone", default="")
+@click.option("--address", default="")
+@click.option("--grad-year", type=int, default=None)
+@click.option("--cgpa", default="")
+def career_master_profile(
+    name: str,
+    email: str,
+    phone: str,
+    address: str,
+    grad_year: Optional[int],
+    cgpa: str,
+) -> None:
+    """Set verified candidate profile contact & academic metadata."""
+    master = _open_master()
+    try:
+        prof = master.set_profile(
+            full_name=name,
+            email=email,
+            phone=phone,
+            address=address,
+            graduation_year=grad_year,
+            cgpa=cgpa,
+        )
+        click.echo(json.dumps(prof.to_dict(), indent=2))
+    finally:
+        master.close()
+
+
+@career.command("master-add")
+@click.argument("item_type")
+@click.argument("title")
+@click.option("--org", "organization", default="")
+@click.option("--start", "start_date", default="")
+@click.option("--end", "end_date", default="")
+@click.option("--skills", default="")
+@click.option(
+    "--variant",
+    "variants",
+    multiple=True,
+    type=click.Choice(BASE_VARIANTS, case_sensitive=False),
+)
+@click.option("--bullet", "bullets", multiple=True)
+def career_master_add(
+    item_type: str,
+    title: str,
+    organization: str,
+    start_date: str,
+    end_date: str,
+    skills: str,
+    variants: tuple[str, ...],
+    bullets: tuple[str, ...],
+) -> None:
+    """Add a user-verified item to the Master Resume repository."""
+    master = _open_master()
+    try:
+        skill_list = [s.strip() for s in skills.split(",") if s.strip()]
+        item = master.add_item(
+            item_type,
+            title,
+            organization=organization,
+            start_date=start_date,
+            end_date=end_date,
+            skills=skill_list,
+            base_variants=list(variants) or list(BASE_VARIANTS),
+            bullets=list(bullets),
+            actor="user",
+            user_confirmed=True,
+        )
+        click.echo(json.dumps(item.to_dict(), indent=2))
+    finally:
+        master.close()
+
+
+@career.command("master-list")
+@click.option("--variant", default=None)
+def career_master_list(variant: Optional[str]) -> None:
+    """List verified Master Resume items."""
+    master = _open_master()
+    try:
+        items = master.list_verified_items(variant=variant)
+        click.echo(json.dumps([i.to_dict() for i in items], indent=2))
+    finally:
+        master.close()
+
+
+@career.command("jd-analyze")
+@click.option("--text", "raw_text", default="")
+@click.option("--pdf", "pdf_path", default=None)
+@click.option("--url", default="")
+@click.option("--variant", default="sde_fullstack")
+def career_jd_analyze(
+    raw_text: str, pdf_path: Optional[str], url: str, variant: str
+) -> None:
+    """Ingest an untrusted JD and output match/gap scores."""
+    kind = "pdf" if pdf_path else ("url" if url else "paste")
+    analyzer = _open_jd_analyzer()
+    master = _open_master()
+    try:
+        jd = analyzer.ingest_jd(
+            source_kind=kind, raw_text=raw_text, url=url, pdf_path=pdf_path
+        )
+        report = analyzer.analyze_match_gap(jd, master, base_variant=variant)
+        payload = {"jd": jd.to_dict(), "report": report.to_dict()}
+        click.echo(json.dumps(payload, indent=2))
+    except (FileNotFoundError, SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        analyzer.close()
+        master.close()
+
+
+@career.command("tailor")
+@click.argument("jd_id")
+@click.option("--variant", default="sde_fullstack")
+@click.option("--opp-id", default="")
+def career_tailor(jd_id: str, variant: str, opp_id: str) -> None:
+    """Create a truthful tailored resume draft anchored to verified master items."""
+    analyzer = _open_jd_analyzer()
+    master = _open_master()
+    engine = _open_tailoring()
+    try:
+        jd = analyzer.get_jd(jd_id)
+        if jd is None:
+            raise click.ClickException(f"JD not found: {jd_id}")
+        draft = engine.create_tailored_draft(
+            master, jd, base_variant=variant, opportunity_id=opp_id
+        )
+        click.echo(json.dumps(draft.to_dict(), indent=2))
+    except (SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        analyzer.close()
+        master.close()
+        engine.close()
+
+
+@career.command("export")
+@click.argument("draft_id")
+@click.option("--out-dir", required=True)
+@click.option("--opp-id", default="")
+@click.option("--format", "formats", multiple=True, default=("docx", "pdf"))
+def career_export(
+    draft_id: str, out_dir: str, opp_id: str, formats: tuple[str, ...]
+) -> None:
+    """Export ATS single-column 1-page DOCX/PDF after N3 faithfulness check."""
+    engine = _open_tailoring()
+    master = _open_master()
+    exporter = _open_exporter()
+    try:
+        draft = engine.get_draft(draft_id)
+        if draft is None:
+            raise click.ClickException(f"Draft not found: {draft_id}")
+        res = exporter.export_resume(
+            draft,
+            master,
+            out_dir,
+            formats=formats or ("docx", "pdf"),
+            opportunity_id=opp_id,
+        )
+        click.echo(json.dumps(res.to_dict(), indent=2))
+    except (
+        FaithfulnessViolationError,
+        PageLimitExceededError,
+        SecurityBlockError,
+        ValueError,
+    ) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        engine.close()
+        master.close()
+        exporter.close()
+
+
+@career.command("versions")
+@click.option("--opp-id", default=None)
+def career_versions(opp_id: Optional[str]) -> None:
+    """List immutable exported resume versions and SHA-256 hashes."""
+    exporter = _open_exporter()
+    try:
+        vers = exporter.list_versions(opportunity_id=opp_id)
+        click.echo(json.dumps([v.to_dict() for v in vers], indent=2))
+    finally:
+        exporter.close()

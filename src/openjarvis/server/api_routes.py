@@ -1574,6 +1574,7 @@ def include_all_routes(app) -> None:
     from openjarvis.server.approval_routes import (
         router as approval_router,  # noqa: PLC0415
     )
+    from openjarvis.server.career_routes import career_router  # noqa: PLC0415
     from openjarvis.server.dsa_routes import dsa_router  # noqa: PLC0415
     from openjarvis.server.kill_switch_routes import (
         router as kill_switch_router,  # noqa: PLC0415
@@ -1586,6 +1587,7 @@ def include_all_routes(app) -> None:
     app.include_router(kill_switch_router)
     app.include_router(scheduler_router)
     app.include_router(dsa_router)
+    app.include_router(career_router)
     app.include_router(agents_router)
     app.include_router(memory_router)
     app.include_router(traces_router)
