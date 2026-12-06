@@ -14,8 +14,10 @@ from openjarvis.career.exporter import ATSExporter, PageLimitExceededError
 from openjarvis.career.faithfulness import FaithfulnessViolationError
 from openjarvis.career.jd_analyzer import JDAnalyzer
 from openjarvis.career.master_resume import BASE_VARIANTS, MasterResumeStore
+from openjarvis.career.prep_kits import PrepKitStore, render_one_page_markdown
 from openjarvis.career.tailoring import TailoringEngine
 from openjarvis.career.tracker import PIPELINE_STAGES, CareerTrackerStore
+from openjarvis.learning.dsa_engine import DSAEngine
 from openjarvis.security.boundary import SecurityBlockError
 
 
@@ -33,6 +35,14 @@ def _open_jd_analyzer() -> JDAnalyzer:
 
 def _open_defense() -> DefenseStore:
     return DefenseStore()
+
+
+def _open_prep_kits() -> PrepKitStore:
+    return PrepKitStore()
+
+
+def _open_dsa() -> DSAEngine:
+    return DSAEngine()
 
 
 def _open_tailoring() -> TailoringEngine:
@@ -528,3 +538,71 @@ def career_defense_status(status: Optional[str]) -> None:
         raise click.ClickException(str(exc)) from exc
     finally:
         store.close()
+
+
+@career.command("prep-kit")
+@click.argument("company")
+@click.option("--opp-id", default="")
+@click.option("--round-id", default="")
+@click.option("--format", "test_format", default="")
+@click.option("--minutes", "timing_minutes", default=90, type=int)
+@click.option("--notes", "checklist_notes", default="")
+def career_prep_kit(
+    company: str,
+    opp_id: str,
+    round_id: str,
+    test_format: str,
+    timing_minutes: int,
+    checklist_notes: str,
+) -> None:
+    """Generate/save a 1-page assessment prep kit reusing TestRound & DSA."""
+    kits = _open_prep_kits()
+    tracker = _open_tracker()
+    dsa = _open_dsa()
+    try:
+        kit = kits.build_kit(
+            company,
+            opportunity_id=opp_id,
+            round_id=round_id,
+            tracker=tracker,
+            dsa_engine=dsa,
+            test_format=test_format,
+            timing_minutes=timing_minutes,
+            checklist_notes=checklist_notes,
+        )
+        click.echo(json.dumps(kit.to_dict(), indent=2))
+    except (SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        kits.close()
+        tracker.close()
+        dsa.close()
+
+
+@career.command("prep-link")
+@click.argument("kit_id")
+@click.argument("url")
+def career_prep_link(kit_id: str, url: str) -> None:
+    """Attach a past-question or syllabus URL to a company prep kit."""
+    kits = _open_prep_kits()
+    try:
+        kit = kits.add_past_question_link(kit_id, url)
+        click.echo(json.dumps(kit.to_dict(), indent=2))
+    except (KeyError, SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        kits.close()
+
+
+@career.command("prep-show")
+@click.argument("kit_id")
+def career_prep_show(kit_id: str) -> None:
+    """Print the formatted one-page markdown company prep kit."""
+    kits = _open_prep_kits()
+    try:
+        kit = kits.get_kit(kit_id)
+        if kit is None:
+            raise click.ClickException(f"PrepKit not found: {kit_id}")
+        click.echo(render_one_page_markdown(kit))
+    finally:
+        kits.close()

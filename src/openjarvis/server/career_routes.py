@@ -12,8 +12,10 @@ from openjarvis.career.exporter import ATSExporter, PageLimitExceededError
 from openjarvis.career.faithfulness import FaithfulnessViolationError
 from openjarvis.career.jd_analyzer import JDAnalyzer
 from openjarvis.career.master_resume import BASE_VARIANTS, MasterResumeStore
+from openjarvis.career.prep_kits import PrepKitStore, render_one_page_markdown
 from openjarvis.career.tailoring import TailoringEngine
 from openjarvis.career.tracker import PIPELINE_STAGES, CareerTrackerStore
+from openjarvis.learning.dsa_engine import DSAEngine
 from openjarvis.security.boundary import SecurityBlockError
 
 career_router = APIRouter(prefix="/v1/career", tags=["career"])
@@ -156,6 +158,22 @@ class InterviewReadyRequest(BaseModel):
     user_confirmed: bool = False
 
 
+class PrepKitCreateRequest(BaseModel):
+    company: str
+    opportunity_id: str = ""
+    round_id: str = ""
+    test_format: str = ""
+    sections: List[str] = Field(default_factory=list)
+    timing_minutes: int = 90
+    scheduled_at: Optional[str] = None
+    past_question_links: List[str] = Field(default_factory=list)
+    checklist_notes: str = ""
+
+
+class PrepKitLinkRequest(BaseModel):
+    url: str
+
+
 def _open_tracker(request: Request) -> CareerTrackerStore:
     from openjarvis.core.paths import get_config_dir
 
@@ -171,6 +189,26 @@ def _open_tracker(request: Request) -> CareerTrackerStore:
         audit_logger=audit,
         kill_switch=ks,
     )
+
+
+def _open_prep_kits(request: Request) -> PrepKitStore:
+    from openjarvis.core.paths import get_config_dir
+
+    db_path = getattr(request.app.state, "career_db_path", None) or str(
+        get_config_dir() / "career.db"
+    )
+    audit = getattr(request.app.state, "audit_logger", None)
+    ks = getattr(request.app.state, "kill_switch", None)
+    return PrepKitStore(db_path=db_path, audit_logger=audit, kill_switch=ks)
+
+
+def _open_dsa(request: Request) -> DSAEngine:
+    from openjarvis.core.paths import get_config_dir
+
+    db_path = getattr(request.app.state, "dsa_db_path", None) or str(
+        get_config_dir() / "dsa.db"
+    )
+    return DSAEngine(db_path=db_path)
 
 
 def _open_master(request: Request) -> MasterResumeStore:
@@ -764,3 +802,84 @@ def list_defense_status(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
         defense.close()
+
+
+@career_router.post("/prep-kits")
+def create_prep_kit(req: PrepKitCreateRequest, request: Request):
+    _ensure_not_killed(request)
+    kits = _open_prep_kits(request)
+    tracker = _open_tracker(request)
+    dsa = _open_dsa(request)
+    try:
+        kit = kits.build_kit(
+            req.company,
+            opportunity_id=req.opportunity_id,
+            round_id=req.round_id,
+            tracker=tracker,
+            dsa_engine=dsa,
+            test_format=req.test_format,
+            sections=req.sections or None,
+            timing_minutes=req.timing_minutes,
+            scheduled_at=req.scheduled_at,
+            past_question_links=req.past_question_links,
+            checklist_notes=req.checklist_notes,
+        )
+        return {"prep_kit": kit.to_dict()}
+    except SecurityBlockError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        kits.close()
+        tracker.close()
+        dsa.close()
+
+
+@career_router.get("/prep-kits")
+def list_prep_kits(request: Request, company: Optional[str] = None):
+    kits = _open_prep_kits(request)
+    try:
+        return {"prep_kits": [k.to_dict() for k in kits.list_kits(company=company)]}
+    finally:
+        kits.close()
+
+
+@career_router.get("/prep-kits/{kit_id}")
+def get_prep_kit(kit_id: str, request: Request):
+    kits = _open_prep_kits(request)
+    try:
+        kit = kits.get_kit(kit_id)
+        if kit is None:
+            raise HTTPException(status_code=404, detail="PrepKit not found")
+        return {"prep_kit": kit.to_dict()}
+    finally:
+        kits.close()
+
+
+@career_router.post("/prep-kits/{kit_id}/links")
+def add_prep_kit_link(kit_id: str, req: PrepKitLinkRequest, request: Request):
+    _ensure_not_killed(request)
+    kits = _open_prep_kits(request)
+    try:
+        kit = kits.add_past_question_link(kit_id, req.url)
+        return {"prep_kit": kit.to_dict()}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except SecurityBlockError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        kits.close()
+
+
+@career_router.get("/prep-kits/{kit_id}/markdown")
+def get_prep_kit_markdown(kit_id: str, request: Request):
+    kits = _open_prep_kits(request)
+    try:
+        kit = kits.get_kit(kit_id)
+        if kit is None:
+            raise HTTPException(status_code=404, detail="PrepKit not found")
+        return {"markdown": render_one_page_markdown(kit)}
+    finally:
+        kits.close()

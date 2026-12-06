@@ -45,6 +45,12 @@ from openjarvis.career.master_resume import (
     restore_pii_locally,
     strip_pii_for_cloud,
 )
+from openjarvis.career.prep_kits import (
+    PrepKit,
+    PrepKitStore,
+    compute_countdown,
+    render_one_page_markdown,
+)
 from openjarvis.career.tailoring import (
     VALID_COMPANION_KINDS,
     VALID_DIFF_DECISIONS,
@@ -90,6 +96,8 @@ __all__ = [
     "Opportunity",
     "PIPELINE_STAGES",
     "PageLimitExceededError",
+    "PrepKit",
+    "PrepKitStore",
     "RequirementMatch",
     "ResumeVersion",
     "TailoredDiffEntry",
@@ -103,6 +111,7 @@ __all__ = [
     "VALID_ROUND_MODES",
     "VALID_ROUND_RESULTS",
     "VALID_SUBJECT_TYPES",
+    "compute_countdown",
     "extract_docx_plain_text",
     "extract_metric_tokens",
     "extract_resume_plain_text",
@@ -111,6 +120,7 @@ __all__ = [
     "normalize_base_variant",
     "normalize_stage",
     "prepare_cloud_jd_payload",
+    "render_one_page_markdown",
     "restore_pii_locally",
     "strip_pii_for_cloud",
     "verify_faithfulness",
