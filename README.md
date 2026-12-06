@@ -134,7 +134,7 @@ Preset 'morning-digest-minimal' installed to ...\config.toml
 Added opp_65dbafbe745a: Acme Corp — Backend Engineer Intern [Discovered]
 Logged dsa_1351bede47: LRU Cache
 Added slot slot_7a407d0f67: DSA Review (90 min, evening_study)
-KILL SWITCH ACTIVE (actor=cli:prasa, at=2026-12-06T18:06:40.642691+00:00)
+KILL SWITCH ACTIVE (actor=cli:<user>, at=2026-12-06T18:06:40.642691+00:00)
   reason: quick demo check
 KILL SWITCH RELEASED (released_by=user, at=2026-12-06T18:06:45.752189+00:00)
 ```
@@ -196,7 +196,7 @@ uv run jarvis killswitch status
 | Explain-It Defense Gate | `![Defense Mode](docs/assets/defense-gate.png)` | N8 blocked `not defended yet` -> user pass -> `defended` |
 | Kill Switch & Merkle Log | `![Kill Switch Halt](docs/assets/kill-switch-audit.png)` | `<2s` halt (`423`) + verified `audit.db` hash chain |
 
-**Recording TODO checklist:**
+**Recording TODO checklist (see full commands & FFmpeg workflow in [`docs/upgrade/DEMO_SCRIPT.md`](docs/upgrade/DEMO_SCRIPT.md)):**
 - [ ] Record `docs/assets/demo.gif`: run `jarvis career weekly-review`, trigger `jarvis halt`, probe blocked route (`423`), then `jarvis killswitch release --actor user --confirm`.
 - [ ] Capture `docs/assets/career-dashboard.png`: start `jarvis serve` + `frontend` (`http://localhost:5173/career`) with sample opportunities, prep kit, and weekly review cards populated.
 - [ ] Capture `docs/assets/defense-gate.png`: terminal output showing `defense-ready` blocked with `DefenseRequiredError` (`N8`), then unlocked after `defense-submit` + `defense-grade --pass`.
@@ -212,7 +212,7 @@ Verified on Windows (Python `3.12.10`) against upstream baseline snapshot `9d80e
 |---|---|---|
 | **Never-List Hard Gate (`N1`–`N8`)** | `uv run pytest tests/security/test_never_list.py -q` | **`9 passed, 0 failed, 0 xfailed`** |
 | **Offline E2E Smoke (`a`–`g`)** | `uv run pytest tests/e2e/test_smoke_flow.py -q` | **`1 passed, 0 failed`** |
-| **Full Suite vs Baseline** | `uv run pytest -q --tb=line --junitxml=...` + [`scripts/ci/check_junit_baseline.py`](scripts/ci/check_junit_baseline.py) | **`10,061 passed, 164 failed (all in baseline), 281 skipped, 0 xfailed` — `new_failures = 0`** |
+| **Full Suite vs Baseline** | `uv run pytest -q --tb=line --junitxml=...` + [`scripts/ci/check_junit_baseline.py`](scripts/ci/check_junit_baseline.py) | **`10,060 passed, 165 failed (all in baseline), 281 skipped, 0 xfailed` — `new_failures = 0` (`69.20%` coverage)** |
 | **Frontend Suite (`frontend/`)** | `npm audit`, `npm run test -- --run`, `npx tsc --noEmit` | **`0` vulns, `25 test files / 126 passed`, `0` TS errors** |
 | **Lint & Static Security** | `uv run ruff check src/ tests/` & `bandit -r src/openjarvis -lll -iii` | **Clean (`1489` files formatted, `0` High/High findings)** |
 
@@ -240,7 +240,7 @@ uv run python scripts/ci/check_junit_baseline.py --junit full.junitxml --baselin
 | **Execution & Tool Safety** | Agent loops (`orchestrator`, `react`, `openhands`), tool registry | Default-deny `CapabilityPolicy` (`F5`), AST/subprocess REPL (`F7`–`F9b`), SHA-256 `ApprovalStore` (`F10`), fail-closed Merkle `AuditLogger` (`F11`), `<=2s` `KillSwitch` (`F12`), sticky `RunTaintState` (`F13` / `N1`–`N7`) |
 | **Memory & Scheduling** | Basic storage backends & cron loop | Provenance/TTL `LocalFactStore` + `TRUST_UNTRUSTED` review queue (`F15`/`N4`), `todo_tasks` & `QuietHoursConfig` reminders (`F16`) |
 | **Planning & Learning** | Morning digest CLI skeleton | Free-slot `PlannerStore` + grounded briefing + 2-min check-in (`F17`), spaced `1/3/7/21`-day `DSAEngine` (`F18`) |
-| **Career & Placement Suite** | *(none)* | 10-module `src/openjarvis/career/` stack (`F19`–`F24`): 13-stage tracker, MasterResume, tainted JD gap analyzer + PII strip, `verify_faithfulness()` (`N3`), stdlib ATS `.docx`/`.pdf` export, `DefenseStore` (`N8`), `PrepKitStore`, `ProgramTrackerStore`, weekly review & `/career` UI |
+| **Career & Placement Suite** | *(none)* | 9 career feature modules (`src/openjarvis/career/`, `F19`–`F24`): 13-stage tracker, MasterResume, tainted JD gap analyzer + PII strip, `verify_faithfulness()` (`N3`), stdlib ATS `.docx`/`.pdf` export, `DefenseStore` (`N8`), `PrepKitStore`, `ProgramTrackerStore`, weekly review & `/career` UI |
 | **CI & Dependency Hygiene** | Upstream PyPI/Pages/Tauri release workflows + `uv.lock` | Guarded 9 upstream-only workflows + Rust advisory matrix on fork, fixed `filelock>=4.3.3` (30 advisories) & npm lockfile (4 advisories), added CI baseline-diff gate (`tests/baseline_failures.txt` + `Never-list` gate) |
 
 ---
@@ -249,7 +249,7 @@ uv run python scripts/ci/check_junit_baseline.py --junit full.junitxml --baselin
 
 1. **Read-Only Gmail Triage (`F25`):** Replace broad `gmail.modify` OAuth scope with read-only ingestion that taints runs (`N2`), stages detected test dates into `PendingMemoryStore` (`N4`), and permits draft-only replies behind `F10` approval.
 2. **Calendar Conflict Detection (`F26`):** Parse local/synced calendars to flag test-round vs class-slot clashes and gate calendar writes behind single-use approvals (`N1`).
-3. **Rust Advisory Re-Lock (`F29`):** Run `cargo update` on `rust/` and `frontend/src-tauri/` on a Rust `1.89+` host, re-enable `security-sast.yml -> rust-advisories` on fork, and add runnable [`docs/SECURITY_DEMO.md`](docs/upgrade/POST_RELEASE_CI.md) walkthroughs (`F30`).
+3. **Rust Advisory Re-Lock & Doc/Installer Hygiene (`F29`–`F30`):** Run `cargo update` on `rust/` and `frontend/src-tauri/` on a Rust `1.89+` host to re-enable `security-sast.yml -> rust-advisories` ([`POST_RELEASE_CI.md`](docs/upgrade/POST_RELEASE_CI.md)), audit installer/Pearl pinned refs (`F29`), and add a runnable `docs/SECURITY_DEMO.md` walkthrough (`F30`).
 4. **Sanctioned Discovery & Semantic Search (`F27`–`F28`):** Add allowlisted job-feed ingestion (`check_ssrf()` + `N2`) and `N6`-partitioned local semantic search.
 
 ---
