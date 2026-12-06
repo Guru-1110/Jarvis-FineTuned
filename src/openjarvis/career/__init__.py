@@ -1,5 +1,28 @@
 """OpenJarvis Career Core package (F19–F21)."""
 
+from openjarvis.career.jd_analyzer import (
+    KNOWN_SKILLS,
+    JDAnalyzer,
+    JobDescriptionRecord,
+    MatchGapReport,
+    RequirementMatch,
+    extract_text_from_pdf_bytes,
+    extract_text_from_pdf_file,
+    prepare_cloud_jd_payload,
+)
+from openjarvis.career.master_resume import (
+    BASE_VARIANTS,
+    VALID_ITEM_TYPES,
+    BulletVariant,
+    CandidateProfile,
+    CompanyFormatNote,
+    MasterResumeItem,
+    MasterResumeStore,
+    extract_metric_tokens,
+    normalize_base_variant,
+    restore_pii_locally,
+    strip_pii_for_cloud,
+)
 from openjarvis.career.tracker import (
     PIPELINE_STAGES,
     VALID_ROUND_MODES,
@@ -13,13 +36,32 @@ from openjarvis.career.tracker import (
 )
 
 __all__ = [
+    "BASE_VARIANTS",
+    "BulletVariant",
+    "CandidateProfile",
     "CareerTrackerStore",
+    "CompanyFormatNote",
     "DuplicateOpportunityError",
     "DuplicateWarning",
+    "JDAnalyzer",
+    "JobDescriptionRecord",
+    "KNOWN_SKILLS",
+    "MasterResumeItem",
+    "MasterResumeStore",
+    "MatchGapReport",
     "Opportunity",
     "PIPELINE_STAGES",
+    "RequirementMatch",
     "TestRound",
+    "VALID_ITEM_TYPES",
     "VALID_ROUND_MODES",
     "VALID_ROUND_RESULTS",
+    "extract_metric_tokens",
+    "extract_text_from_pdf_bytes",
+    "extract_text_from_pdf_file",
+    "normalize_base_variant",
     "normalize_stage",
+    "prepare_cloud_jd_payload",
+    "restore_pii_locally",
+    "strip_pii_for_cloud",
 ]

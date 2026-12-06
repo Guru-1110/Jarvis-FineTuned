@@ -9,12 +9,22 @@ import click
 from rich.console import Console
 from rich.table import Table
 
+from openjarvis.career.jd_analyzer import JDAnalyzer
+from openjarvis.career.master_resume import BASE_VARIANTS, MasterResumeStore
 from openjarvis.career.tracker import PIPELINE_STAGES, CareerTrackerStore
 from openjarvis.security.boundary import SecurityBlockError
 
 
 def _open_tracker() -> CareerTrackerStore:
     return CareerTrackerStore()
+
+
+def _open_master() -> MasterResumeStore:
+    return MasterResumeStore()
+
+
+def _open_jd_analyzer() -> JDAnalyzer:
+    return JDAnalyzer()
 
 
 @click.group()
@@ -203,3 +213,117 @@ def career_rounds(opp_id: Optional[str]) -> None:
         click.echo(json.dumps([r.to_dict() for r in items], indent=2))
     finally:
         store.close()
+
+
+@career.command("master-profile")
+@click.option("--name", required=True)
+@click.option("--email", default="")
+@click.option("--phone", default="")
+@click.option("--address", default="")
+@click.option("--grad-year", type=int, default=None)
+@click.option("--cgpa", default="")
+def career_master_profile(
+    name: str,
+    email: str,
+    phone: str,
+    address: str,
+    grad_year: Optional[int],
+    cgpa: str,
+) -> None:
+    """Set verified candidate profile contact & academic metadata."""
+    master = _open_master()
+    try:
+        prof = master.set_profile(
+            full_name=name,
+            email=email,
+            phone=phone,
+            address=address,
+            graduation_year=grad_year,
+            cgpa=cgpa,
+        )
+        click.echo(json.dumps(prof.to_dict(), indent=2))
+    finally:
+        master.close()
+
+
+@career.command("master-add")
+@click.argument("item_type")
+@click.argument("title")
+@click.option("--org", "organization", default="")
+@click.option("--start", "start_date", default="")
+@click.option("--end", "end_date", default="")
+@click.option("--skills", default="")
+@click.option(
+    "--variant",
+    "variants",
+    multiple=True,
+    type=click.Choice(BASE_VARIANTS, case_sensitive=False),
+)
+@click.option("--bullet", "bullets", multiple=True)
+def career_master_add(
+    item_type: str,
+    title: str,
+    organization: str,
+    start_date: str,
+    end_date: str,
+    skills: str,
+    variants: tuple[str, ...],
+    bullets: tuple[str, ...],
+) -> None:
+    """Add a user-verified item to the Master Resume repository."""
+    master = _open_master()
+    try:
+        skill_list = [s.strip() for s in skills.split(",") if s.strip()]
+        item = master.add_item(
+            item_type,
+            title,
+            organization=organization,
+            start_date=start_date,
+            end_date=end_date,
+            skills=skill_list,
+            base_variants=list(variants) or list(BASE_VARIANTS),
+            bullets=list(bullets),
+            actor="user",
+            user_confirmed=True,
+        )
+        click.echo(json.dumps(item.to_dict(), indent=2))
+    finally:
+        master.close()
+
+
+@career.command("master-list")
+@click.option("--variant", default=None)
+def career_master_list(variant: Optional[str]) -> None:
+    """List verified Master Resume items."""
+    master = _open_master()
+    try:
+        items = master.list_verified_items(variant=variant)
+        click.echo(json.dumps([i.to_dict() for i in items], indent=2))
+    finally:
+        master.close()
+
+
+@career.command("jd-analyze")
+@click.option("--text", "raw_text", default="")
+@click.option("--pdf", "pdf_path", default=None)
+@click.option("--url", default="")
+@click.option("--variant", default="sde_fullstack")
+def career_jd_analyze(
+    raw_text: str, pdf_path: Optional[str], url: str, variant: str
+) -> None:
+    """Ingest an untrusted JD and output match/gap scores."""
+    kind = "pdf" if pdf_path else ("url" if url else "paste")
+    analyzer = _open_jd_analyzer()
+    master = _open_master()
+    try:
+        jd = analyzer.ingest_jd(
+            source_kind=kind, raw_text=raw_text, url=url, pdf_path=pdf_path
+        )
+        report = analyzer.analyze_match_gap(jd, master, base_variant=variant)
+        payload = {"jd": jd.to_dict(), "report": report.to_dict()}
+        click.echo(json.dumps(payload, indent=2))
+    except (FileNotFoundError, SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        analyzer.close()
+        master.close()
