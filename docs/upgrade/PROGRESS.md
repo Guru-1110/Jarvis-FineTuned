@@ -1,7 +1,7 @@
 # OpenJarvis Upgrade Progress & Persistent Project Map
 
 > **Goal:** Upgrade OpenJarvis in place to satisfy [docs/JARVIS_PRD.md](../JARVIS_PRD.md) (v4.0) and [UPGRADE_PLAN.md](../../UPGRADE_PLAN.md), enforcing security in code (fail-closed) at every chokepoint.
-> **Last updated:** 2026-12-06 (branch `phase-4`, after F22–F24 & full-suite verify `d6713152`).
+> **Last updated:** 2026-12-06 (branch `release/v1`, `v1.0.0` integration pass verified `10060 passed, 165 failed, 281 skipped, 0 xfailed`, `new_failures=0`).
 
 ---
 
@@ -139,3 +139,7 @@
 2. **Prep-kit reference link URL validation without live DNS dependency:** Validated `PrepKit` past-question links against `http`/`https` schemes, `is_private_ip()`, and blocked local/cloud-metadata hostnames cleanly offline while keeping live-fetch URL ingestion (`jd_analyzer.py`) strictly gated behind full `check_ssrf()` resolution.
 3. **`DSAEngine.weekly_hint_free_rate` return dict adaptation:** `build_weekly_review()` consumes `hint_free_percent` from `DSAEngine.weekly_hint_free_rate()`, while handling numeric mocks cleanly too.
 4. **Never-list suite completion (`N1`–`N8` 100% enforced):** Resolved `test_N8_interview_ready_requires_explain_it_check` in `tests/security/test_never_list.py` and tightened `allowed_xfail = set()` in the PRD meta-test (`9 passed, 0 xfailed`).
+
+### Release Integration (`release/v1` — `v1.0.0`)
+1. **No baseline failure hotfixes outside scope:** Triaged all 165 pre-existing failures (`49` missing `openjarvis_rust`, `65` Windows vs POSIX OS APIs, `37` offline network/weights, `14` pre-existing upstream bugs) cleanly in [`FINAL_REPORT.md`](FINAL_REPORT.md) and left them untouched per integration-pass constraints.
+2. **Offline timeless E2E smoke test:** Anchored [`tests/e2e/test_smoke_flow.py`](../../tests/e2e/test_smoke_flow.py) test dates relative to `datetime.now(timezone.utc)` (`01:00 UTC` +10d test round cleanly lands its `2h` reminder inside `22:00..07:00` quiet hours with `7d`/`1d`/`2h` reminders all active) and avoided Rust/network dependencies so `v1.0.0` verification runs 100% offline.
