@@ -30,7 +30,7 @@ Commit **`bc0789f0`** (`chore(ci): guard upstream-only workflows on fork`) guard
 | `take-assign.yml` | `issue_comment` | Upstream contributor auto-assign bot | **DISABLE** — guarded job `assign` |
 | `installer-integration.yml` | `PR` (`scripts/install/**`, `cli/**`, `tests/install/**`), daily `schedule` | Daily cron & heavy container/`macos-15*` installer runs | **DISABLE** — guarded `container-matrix` and `macos` |
 | `ci.yml` | `push/PR: main` | Calls `security-sast.yml`, then runs Ruff, pytest, Windows tests, Cargo | **FIX** — fixed failing Python/npm audits & aligned workflow test |
-| `security-sast.yml` | `workflow_call`, `workflow_dispatch` | Fails when locked deps hit OSV/RustSec advisories or Bandit/Semgrep flags | **FIX** — fixed `uv.lock` `filelock` advisories; documented Rust blocker |
+| `security-sast.yml` | `workflow_call`, `workflow_dispatch` | Fails when locked deps hit OSV/RustSec advisories or Bandit/Semgrep flags | **FIX / GUARD** — fixed `uv.lock` `filelock` advisories; guarded `rust-advisories` on fork (`if: github.repository == 'open-jarvis/OpenJarvis'`) |
 | `frontend.yml` | `push/PR: main` (`frontend/**`), `workflow_dispatch` | Fails on 4 unaccepted npm advisories (`audit_status != 0`) | **FIX** — updated `frontend/package-lock.json` (`0` vulns) |
 | `docker-validation.yml` | `PR: main` (path-filtered), `workflow_dispatch` | No secrets needed; CPU container smoke check | **KEEP** (unchanged) |
 | `bash-tests.yml` | `push/PR` (`scripts/install/**`, `tests/install/bash/**`) | No secrets needed; `bats` installer checks | **KEEP** (unchanged) |
@@ -63,8 +63,9 @@ Commit **`bc0789f0`** (`chore(ci): guard upstream-only workflows on fork`) guard
   - `npx tsc --noEmit`: **`0` errors** (`CareerPage.tsx` verified clean)
   - `npx vite build --outDir <temp>`: **`3665` modules transformed**, built in `1.27s`
 
-### D. Rust Locked Dependencies (`rust/Cargo.lock`, `frontend/src-tauri/Cargo.lock`) — Blocked Locally
-- **Blocker:** Neither `cargo` nor `cargo-deny` is installed on this Windows machine. Editing `rust/Cargo.toml` or `frontend/src-tauri/Cargo.toml` without running `cargo update` on the matching `Cargo.lock` would immediately break `--locked` CI jobs (`security-sast.yml -> rust-advisories` and `ci.yml -> rust`).
+### D. Rust Locked Dependencies (`rust/Cargo.lock`, `frontend/src-tauri/Cargo.lock`) — Not Fixed Locally, Jobs Guarded on Fork
+- **Status:** **Not fixed locally, jobs guarded on fork (`security-sast.yml -> rust-advisories`), revisit when `cargo` is installed.**
+- **Blocker:** Neither `cargo` nor `cargo-deny` is installed on this Windows machine. Editing `rust/Cargo.toml` or `frontend/src-tauri/Cargo.toml` without running `cargo update` on the matching `Cargo.lock` would immediately break `--locked` CI jobs (`security-sast.yml -> rust-advisories` and `ci.yml -> rust`). Instead, both `Rust advisories (rust/Cargo.toml)` and `Rust advisories (frontend/src-tauri/Cargo.toml)` are guarded via `if: github.repository == 'open-jarvis/OpenJarvis'` in `.github/workflows/security-sast.yml`.
 - **Advisories detected via OSV (`api.osv.dev`):**
   1. **Non-breaking bumps available via `cargo update` (apply on a host with Rust `1.89+`):**
      - `rust/Cargo.lock`: `anyhow 1.0.102 -> 1.0.103` (`RUSTSEC-2026-0190`), `curve25519-dalek 5.0.0 -> 5.1.0` (`RUSTSEC-2026-0620`), `quinn-proto 0.11.13 -> 0.11.19` (`GHSA-4w2j-m93h-cj5j`, `GHSA-6xvm-j4wr-6v98`, `RUSTSEC-2026-0037/0185/0338/0339/0340/0342/0523/0524`), `quinn-udp 0.5.14 -> 0.5.16` (`RUSTSEC-2026-0538`), `url 2.5.8 -> 2.5.9` (`RUSTSEC-2026-0592`).
