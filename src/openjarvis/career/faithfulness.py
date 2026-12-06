@@ -13,7 +13,7 @@ from openjarvis.career.master_resume import (
     MasterResumeStore,
     extract_metric_tokens,
 )
-from openjarvis.core.events import Event, EventType
+from openjarvis.core.events import EventType
 from openjarvis.security.boundary import SecurityBlockError
 from openjarvis.security.credential_stripper import _CREDENTIAL_PATTERNS
 from openjarvis.security.types import AuditEvent, AuditEventType
@@ -155,15 +155,13 @@ def _emit_n3_block(
     if event_bus is not None:
         try:
             event_bus.publish(
-                Event(
-                    event_type=EventType.SECURITY_ALERT,
-                    data={
-                        "never_list": "N3",
-                        "reason": "N3_UNVERIFIED_RESUME_CLAIM",
-                        "violation_count": len(report.violations),
-                        "categories": cats,
-                    },
-                )
+                EventType.SECURITY_ALERT,
+                {
+                    "never_list": "N3",
+                    "reason": "N3_UNVERIFIED_RESUME_CLAIM",
+                    "violation_count": len(report.violations),
+                    "categories": cats,
+                },
             )
         except Exception:
             pass

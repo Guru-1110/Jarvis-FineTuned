@@ -1,5 +1,13 @@
 """OpenJarvis Career Core package (F19–F21)."""
 
+from openjarvis.career.defense import (
+    VALID_DEFENSE_STATUSES,
+    VALID_SUBJECT_TYPES,
+    DefenseCheck,
+    DefenseQuestion,
+    DefenseRequiredError,
+    DefenseStore,
+)
 from openjarvis.career.exporter import (
     ATSExporter,
     ExportResult,
@@ -63,6 +71,10 @@ __all__ = [
     "CandidateProfile",
     "CareerTrackerStore",
     "CompanyFormatNote",
+    "DefenseCheck",
+    "DefenseQuestion",
+    "DefenseRequiredError",
+    "DefenseStore",
     "DuplicateOpportunityError",
     "DuplicateWarning",
     "ExportResult",
@@ -85,10 +97,12 @@ __all__ = [
     "TailoringEngine",
     "TestRound",
     "VALID_COMPANION_KINDS",
+    "VALID_DEFENSE_STATUSES",
     "VALID_DIFF_DECISIONS",
     "VALID_ITEM_TYPES",
     "VALID_ROUND_MODES",
     "VALID_ROUND_RESULTS",
+    "VALID_SUBJECT_TYPES",
     "extract_docx_plain_text",
     "extract_metric_tokens",
     "extract_resume_plain_text",

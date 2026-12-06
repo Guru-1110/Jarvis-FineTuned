@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from openjarvis.career.defense import DefenseRequiredError, DefenseStore
 from openjarvis.career.exporter import ATSExporter, PageLimitExceededError
 from openjarvis.career.faithfulness import FaithfulnessViolationError
 from openjarvis.career.jd_analyzer import JDAnalyzer
@@ -129,6 +130,32 @@ class ResumeExportRequest(BaseModel):
     companion_texts: Optional[List[Dict[str, Any]]] = None
 
 
+class DefenseStartRequest(BaseModel):
+    subject_type: str
+    subject_id: str
+    subject_label: str = ""
+    skills: List[str] = Field(default_factory=list)
+
+
+class DefenseSubmitRequest(BaseModel):
+    explanation: str
+    follow_up_answers: Dict[str, str] = Field(default_factory=dict)
+
+
+class DefenseGradeRequest(BaseModel):
+    passed: bool
+    actor: str = "user"
+    user_confirmed: bool = False
+    feedback: str = ""
+
+
+class InterviewReadyRequest(BaseModel):
+    subject_type: str
+    subject_id: str
+    actor: str = "user"
+    user_confirmed: bool = False
+
+
 def _open_tracker(request: Request) -> CareerTrackerStore:
     from openjarvis.core.paths import get_config_dir
 
@@ -155,6 +182,20 @@ def _open_master(request: Request) -> MasterResumeStore:
     audit = getattr(request.app.state, "audit_logger", None)
     ks = getattr(request.app.state, "kill_switch", None)
     return MasterResumeStore(db_path=db_path, audit_logger=audit, kill_switch=ks)
+
+
+def _open_defense(request: Request) -> DefenseStore:
+    from openjarvis.core.paths import get_config_dir
+
+    db_path = getattr(request.app.state, "career_db_path", None) or str(
+        get_config_dir() / "career.db"
+    )
+    audit = getattr(request.app.state, "audit_logger", None)
+    bus = getattr(request.app.state, "event_bus", None)
+    ks = getattr(request.app.state, "kill_switch", None)
+    return DefenseStore(
+        db_path=db_path, audit_logger=audit, event_bus=bus, kill_switch=ks
+    )
 
 
 def _open_jd_analyzer(request: Request) -> JDAnalyzer:
@@ -474,6 +515,7 @@ def create_tailored_draft(req: TailorCreateRequest, request: Request):
     analyzer = _open_jd_analyzer(request)
     master = _open_master(request)
     engine = _open_tailoring(request)
+    defense = _open_defense(request)
     try:
         jd = analyzer.get_jd(req.jd_id)
         if jd is None:
@@ -484,6 +526,7 @@ def create_tailored_draft(req: TailorCreateRequest, request: Request):
             base_variant=req.base_variant,
             opportunity_id=req.opportunity_id,
             company_name=req.company_name,
+            defense_store=defense,
         )
         return {"draft": draft.to_dict()}
     except FaithfulnessViolationError as exc:
@@ -499,6 +542,7 @@ def create_tailored_draft(req: TailorCreateRequest, request: Request):
         analyzer.close()
         master.close()
         engine.close()
+        defense.close()
 
 
 @career_router.post("/drafts/{draft_id}/review")
@@ -613,3 +657,110 @@ def list_resume_versions(
         return {"versions": [v.to_dict() for v in vers]}
     finally:
         exporter.close()
+
+
+@career_router.post("/defense/start")
+def start_defense_check(req: DefenseStartRequest, request: Request):
+    _ensure_not_killed(request)
+    defense = _open_defense(request)
+    master = _open_master(request)
+    try:
+        chk = defense.start_check(
+            req.subject_type,
+            req.subject_id,
+            subject_label=req.subject_label,
+            master_store=master,
+            skills=req.skills or None,
+        )
+        return {"check": chk.to_dict()}
+    except SecurityBlockError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        defense.close()
+        master.close()
+
+
+@career_router.post("/defense/{check_id}/submit")
+def submit_defense_explanation(
+    check_id: str, req: DefenseSubmitRequest, request: Request
+):
+    _ensure_not_killed(request)
+    defense = _open_defense(request)
+    try:
+        chk = defense.submit_explanation(
+            check_id,
+            explanation=req.explanation,
+            follow_up_answers=req.follow_up_answers,
+        )
+        return {"check": chk.to_dict()}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except SecurityBlockError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        defense.close()
+
+
+@career_router.post("/defense/{check_id}/grade")
+def grade_defense_check(check_id: str, req: DefenseGradeRequest, request: Request):
+    _ensure_not_killed(request)
+    defense = _open_defense(request)
+    try:
+        chk = defense.grade_check(
+            check_id,
+            passed=req.passed,
+            actor=req.actor,
+            user_confirmed=req.user_confirmed,
+            feedback=req.feedback,
+        )
+        return {"check": chk.to_dict()}
+    except DefenseRequiredError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except SecurityBlockError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        defense.close()
+
+
+@career_router.post("/defense/interview-ready")
+def mark_item_interview_ready(req: InterviewReadyRequest, request: Request):
+    _ensure_not_killed(request)
+    defense = _open_defense(request)
+    try:
+        chk = defense.mark_interview_ready(
+            req.subject_type,
+            req.subject_id,
+            actor=req.actor,
+            user_confirmed=req.user_confirmed,
+        )
+        return {"check": chk.to_dict()}
+    except (DefenseRequiredError, SecurityBlockError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        defense.close()
+
+
+@career_router.get("/defense/status")
+def list_defense_status(
+    request: Request,
+    status: Optional[str] = None,
+    subject_type: Optional[str] = None,
+):
+    defense = _open_defense(request)
+    try:
+        items = defense.list_checks(status=status, subject_type=subject_type)
+        return {"checks": [c.to_dict() for c in items]}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        defense.close()

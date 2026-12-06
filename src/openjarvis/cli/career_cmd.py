@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 import click
 from rich.console import Console
 from rich.table import Table
 
+from openjarvis.career.defense import DefenseRequiredError, DefenseStore
 from openjarvis.career.exporter import ATSExporter, PageLimitExceededError
 from openjarvis.career.faithfulness import FaithfulnessViolationError
 from openjarvis.career.jd_analyzer import JDAnalyzer
@@ -28,6 +29,10 @@ def _open_master() -> MasterResumeStore:
 
 def _open_jd_analyzer() -> JDAnalyzer:
     return JDAnalyzer()
+
+
+def _open_defense() -> DefenseStore:
+    return DefenseStore()
 
 
 def _open_tailoring() -> TailoringEngine:
@@ -412,3 +417,114 @@ def career_versions(opp_id: Optional[str]) -> None:
         click.echo(json.dumps([v.to_dict() for v in vers], indent=2))
     finally:
         exporter.close()
+
+
+@career.command("defense-start")
+@click.argument("subject_type")
+@click.argument("subject_id")
+@click.option("--label", default="")
+def career_defense_start(subject_type: str, subject_id: str, label: str) -> None:
+    """Start an explain-it defense session with follow-up probes."""
+    store = _open_defense()
+    master = _open_master()
+    try:
+        chk = store.start_check(
+            subject_type,
+            subject_id,
+            subject_label=label,
+            master_store=master,
+        )
+        click.echo(json.dumps(chk.to_dict(), indent=2))
+    except (SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+        master.close()
+
+
+@career.command("defense-submit")
+@click.argument("check_id")
+@click.option("--explanation", required=True)
+@click.option("--why", "ans_why", default="")
+@click.option("--breaks", "ans_breaks", default="")
+@click.option("--scale", "ans_scale", default="")
+def career_defense_submit(
+    check_id: str,
+    explanation: str,
+    ans_why: str,
+    ans_breaks: str,
+    ans_scale: str,
+) -> None:
+    """Submit user explanation and follow-up answers for a defense check."""
+    store = _open_defense()
+    try:
+        followups: Dict[str, str] = {}
+        if ans_why:
+            followups["q_design_why"] = ans_why
+        if ans_breaks:
+            followups["q_failure_mode"] = ans_breaks
+        if ans_scale:
+            followups["q_scaling"] = ans_scale
+        chk = store.submit_explanation(
+            check_id,
+            explanation=explanation,
+            follow_up_answers=followups,
+        )
+        click.echo(json.dumps(chk.to_dict(), indent=2))
+    except (KeyError, SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+
+
+@career.command("defense-grade")
+@click.argument("check_id")
+@click.option("--pass/--fail", "passed", required=True)
+@click.option("--feedback", default="")
+def career_defense_grade(check_id: str, passed: bool, feedback: str) -> None:
+    """Grade an explain-it check as explicit user pass/fail."""
+    store = _open_defense()
+    try:
+        chk = store.grade_check(
+            check_id,
+            passed=passed,
+            actor="user",
+            user_confirmed=True,
+            feedback=feedback,
+        )
+        click.echo(json.dumps(chk.to_dict(), indent=2))
+    except (DefenseRequiredError, KeyError, SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+
+
+@career.command("defense-ready")
+@click.argument("subject_type")
+@click.argument("subject_id")
+def career_defense_ready(subject_type: str, subject_id: str) -> None:
+    """Mark a defended project or skill interview-ready (N8 gated)."""
+    store = _open_defense()
+    try:
+        chk = store.mark_interview_ready(
+            subject_type, subject_id, actor="user", user_confirmed=True
+        )
+        click.echo(json.dumps(chk.to_dict(), indent=2))
+    except (DefenseRequiredError, SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()
+
+
+@career.command("defense-status")
+@click.option("--status", default=None)
+def career_defense_status(status: Optional[str]) -> None:
+    """List defense check records and resume readiness flags."""
+    store = _open_defense()
+    try:
+        items = store.list_checks(status=status)
+        click.echo(json.dumps([c.to_dict() for c in items], indent=2))
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        store.close()

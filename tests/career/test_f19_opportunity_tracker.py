@@ -26,7 +26,10 @@ from openjarvis.security.capabilities import CapabilityPolicy
 from openjarvis.security.kill_switch import KillSwitch
 from openjarvis.server.app import create_app
 from openjarvis.tools._stubs import ToolExecutor
-from openjarvis.tools.career_tools import CareerListTool, CareerTrackTool
+from openjarvis.tools.career_tools import (
+    CareerListTool,
+    CareerTrackTool,
+)
 
 
 def test_f19_pipeline_stages_and_manual_applied_enforcement(tmp_path: Path) -> None:

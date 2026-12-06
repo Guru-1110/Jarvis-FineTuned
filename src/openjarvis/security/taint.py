@@ -120,6 +120,7 @@ _STRIPPED_TOOL_NAMES_WHEN_TAINTED: FrozenSet[str] = frozenset(
         "memory_manage",
         "kg_add_entity",
         "kg_add_relation",
+        "career_defense",
         "career_track",
         "schedule_task",
         "cancel_scheduled_task",
