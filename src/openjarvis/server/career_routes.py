@@ -7,8 +7,11 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from openjarvis.career.exporter import ATSExporter, PageLimitExceededError
+from openjarvis.career.faithfulness import FaithfulnessViolationError
 from openjarvis.career.jd_analyzer import JDAnalyzer
 from openjarvis.career.master_resume import BASE_VARIANTS, MasterResumeStore
+from openjarvis.career.tailoring import TailoringEngine
 from openjarvis.career.tracker import PIPELINE_STAGES, CareerTrackerStore
 from openjarvis.security.boundary import SecurityBlockError
 
@@ -100,6 +103,32 @@ class JDIngestAnalyzeRequest(BaseModel):
     base_variant: str = "sde_fullstack"
 
 
+class TailorCreateRequest(BaseModel):
+    jd_id: str
+    base_variant: str = "sde_fullstack"
+    opportunity_id: str = ""
+    company_name: Optional[str] = None
+
+
+class DiffReviewRequest(BaseModel):
+    decisions: Dict[str, str] = Field(default_factory=dict)
+
+
+class CompanionDraftRequest(BaseModel):
+    kind: str = "cover_letter"
+    target_company: str = ""
+    target_role: str = ""
+    recipient_name: str = "Hiring Team"
+
+
+class ResumeExportRequest(BaseModel):
+    output_dir: Optional[str] = None
+    formats: List[str] = Field(default_factory=lambda: ["docx", "pdf"])
+    opportunity_id: str = ""
+    extra_sections: Optional[List[Dict[str, Any]]] = None
+    companion_texts: Optional[List[Dict[str, Any]]] = None
+
+
 def _open_tracker(request: Request) -> CareerTrackerStore:
     from openjarvis.core.paths import get_config_dir
 
@@ -137,6 +166,28 @@ def _open_jd_analyzer(request: Request) -> JDAnalyzer:
     audit = getattr(request.app.state, "audit_logger", None)
     ks = getattr(request.app.state, "kill_switch", None)
     return JDAnalyzer(db_path=db_path, audit_logger=audit, kill_switch=ks)
+
+
+def _open_tailoring(request: Request) -> TailoringEngine:
+    from openjarvis.core.paths import get_config_dir
+
+    db_path = getattr(request.app.state, "career_db_path", None) or str(
+        get_config_dir() / "career.db"
+    )
+    audit = getattr(request.app.state, "audit_logger", None)
+    ks = getattr(request.app.state, "kill_switch", None)
+    return TailoringEngine(db_path=db_path, audit_logger=audit, kill_switch=ks)
+
+
+def _open_exporter(request: Request) -> ATSExporter:
+    from openjarvis.core.paths import get_config_dir
+
+    db_path = getattr(request.app.state, "career_db_path", None) or str(
+        get_config_dir() / "career.db"
+    )
+    audit = getattr(request.app.state, "audit_logger", None)
+    ks = getattr(request.app.state, "kill_switch", None)
+    return ATSExporter(db_path=db_path, audit_logger=audit, kill_switch=ks)
 
 
 def _ensure_not_killed(request: Request) -> None:
@@ -415,3 +466,150 @@ def ingest_and_analyze_jd(req: JDIngestAnalyzeRequest, request: Request):
     finally:
         analyzer.close()
         master.close()
+
+
+@career_router.post("/tailor")
+def create_tailored_draft(req: TailorCreateRequest, request: Request):
+    _ensure_not_killed(request)
+    analyzer = _open_jd_analyzer(request)
+    master = _open_master(request)
+    engine = _open_tailoring(request)
+    try:
+        jd = analyzer.get_jd(req.jd_id)
+        if jd is None:
+            raise HTTPException(status_code=404, detail="JD not found")
+        draft = engine.create_tailored_draft(
+            master,
+            jd,
+            base_variant=req.base_variant,
+            opportunity_id=req.opportunity_id,
+            company_name=req.company_name,
+        )
+        return {"draft": draft.to_dict()}
+    except FaithfulnessViolationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"message": str(exc), "report": exc.report.to_dict()},
+        ) from exc
+    except SecurityBlockError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        analyzer.close()
+        master.close()
+        engine.close()
+
+
+@career_router.post("/drafts/{draft_id}/review")
+def review_draft_diffs(draft_id: str, req: DiffReviewRequest, request: Request):
+    _ensure_not_killed(request)
+    engine = _open_tailoring(request)
+    try:
+        draft = engine.review_diffs(draft_id, req.decisions)
+        return {"draft": draft.to_dict()}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        engine.close()
+
+
+@career_router.post("/drafts/{draft_id}/companion")
+def create_companion_draft(draft_id: str, req: CompanionDraftRequest, request: Request):
+    _ensure_not_killed(request)
+    engine = _open_tailoring(request)
+    master = _open_master(request)
+    analyzer = _open_jd_analyzer(request)
+    try:
+        draft = engine.get_draft(draft_id)
+        if draft is None:
+            raise HTTPException(status_code=404, detail="Draft not found")
+        jd = analyzer.get_jd(draft.jd_id)
+        text = engine.generate_companion_draft(
+            draft_id,
+            req.kind,
+            master,
+            jd=jd,
+            target_company=req.target_company,
+            target_role=req.target_role,
+            recipient_name=req.recipient_name,
+        )
+        return {"kind": req.kind, "text": text}
+    except FaithfulnessViolationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"message": str(exc), "report": exc.report.to_dict()},
+        ) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        engine.close()
+        master.close()
+        analyzer.close()
+
+
+@career_router.post("/drafts/{draft_id}/export")
+def export_tailored_draft(draft_id: str, req: ResumeExportRequest, request: Request):
+    _ensure_not_killed(request)
+    from openjarvis.core.paths import get_config_dir
+
+    engine = _open_tailoring(request)
+    master = _open_master(request)
+    exporter = _open_exporter(request)
+    try:
+        draft = engine.get_draft(draft_id)
+        if draft is None:
+            raise HTTPException(status_code=404, detail="Draft not found")
+        payload_or_draft: Any = draft
+        if req.extra_sections is not None:
+            payload_or_draft = {
+                **draft.to_dict(),
+                "sections": req.extra_sections,
+            }
+        out_dir = (
+            req.output_dir
+            or getattr(request.app.state, "career_export_dir", None)
+            or str(get_config_dir() / "resume_exports")
+        )
+        res = exporter.export_resume(
+            payload_or_draft,
+            master,
+            out_dir,
+            formats=tuple(req.formats or ["docx", "pdf"]),
+            opportunity_id=req.opportunity_id,
+            companion_texts=req.companion_texts,
+        )
+        return res.to_dict()
+    except FaithfulnessViolationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"message": str(exc), "report": exc.report.to_dict()},
+        ) from exc
+    except SecurityBlockError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except PageLimitExceededError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        engine.close()
+        master.close()
+        exporter.close()
+
+
+@career_router.get("/versions")
+def list_resume_versions(
+    request: Request,
+    opportunity_id: Optional[str] = None,
+    draft_id: Optional[str] = None,
+):
+    exporter = _open_exporter(request)
+    try:
+        vers = exporter.list_versions(opportunity_id=opportunity_id, draft_id=draft_id)
+        return {"versions": [v.to_dict() for v in vers]}
+    finally:
+        exporter.close()

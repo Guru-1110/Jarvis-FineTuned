@@ -1,5 +1,19 @@
 """OpenJarvis Career Core package (F19–F21)."""
 
+from openjarvis.career.exporter import (
+    ATSExporter,
+    ExportResult,
+    PageLimitExceededError,
+    ResumeVersion,
+    extract_docx_plain_text,
+    extract_resume_plain_text,
+)
+from openjarvis.career.faithfulness import (
+    FaithfulnessReport,
+    FaithfulnessViolation,
+    FaithfulnessViolationError,
+    verify_faithfulness,
+)
 from openjarvis.career.jd_analyzer import (
     KNOWN_SKILLS,
     JDAnalyzer,
@@ -23,6 +37,13 @@ from openjarvis.career.master_resume import (
     restore_pii_locally,
     strip_pii_for_cloud,
 )
+from openjarvis.career.tailoring import (
+    VALID_COMPANION_KINDS,
+    VALID_DIFF_DECISIONS,
+    TailoredDiffEntry,
+    TailoredResumeDraft,
+    TailoringEngine,
+)
 from openjarvis.career.tracker import (
     PIPELINE_STAGES,
     VALID_ROUND_MODES,
@@ -36,6 +57,7 @@ from openjarvis.career.tracker import (
 )
 
 __all__ = [
+    "ATSExporter",
     "BASE_VARIANTS",
     "BulletVariant",
     "CandidateProfile",
@@ -43,6 +65,10 @@ __all__ = [
     "CompanyFormatNote",
     "DuplicateOpportunityError",
     "DuplicateWarning",
+    "ExportResult",
+    "FaithfulnessReport",
+    "FaithfulnessViolation",
+    "FaithfulnessViolationError",
     "JDAnalyzer",
     "JobDescriptionRecord",
     "KNOWN_SKILLS",
@@ -51,12 +77,21 @@ __all__ = [
     "MatchGapReport",
     "Opportunity",
     "PIPELINE_STAGES",
+    "PageLimitExceededError",
     "RequirementMatch",
+    "ResumeVersion",
+    "TailoredDiffEntry",
+    "TailoredResumeDraft",
+    "TailoringEngine",
     "TestRound",
+    "VALID_COMPANION_KINDS",
+    "VALID_DIFF_DECISIONS",
     "VALID_ITEM_TYPES",
     "VALID_ROUND_MODES",
     "VALID_ROUND_RESULTS",
+    "extract_docx_plain_text",
     "extract_metric_tokens",
+    "extract_resume_plain_text",
     "extract_text_from_pdf_bytes",
     "extract_text_from_pdf_file",
     "normalize_base_variant",
@@ -64,4 +99,5 @@ __all__ = [
     "prepare_cloud_jd_payload",
     "restore_pii_locally",
     "strip_pii_for_cloud",
+    "verify_faithfulness",
 ]

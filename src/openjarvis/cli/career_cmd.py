@@ -9,8 +9,11 @@ import click
 from rich.console import Console
 from rich.table import Table
 
+from openjarvis.career.exporter import ATSExporter, PageLimitExceededError
+from openjarvis.career.faithfulness import FaithfulnessViolationError
 from openjarvis.career.jd_analyzer import JDAnalyzer
 from openjarvis.career.master_resume import BASE_VARIANTS, MasterResumeStore
+from openjarvis.career.tailoring import TailoringEngine
 from openjarvis.career.tracker import PIPELINE_STAGES, CareerTrackerStore
 from openjarvis.security.boundary import SecurityBlockError
 
@@ -25,6 +28,14 @@ def _open_master() -> MasterResumeStore:
 
 def _open_jd_analyzer() -> JDAnalyzer:
     return JDAnalyzer()
+
+
+def _open_tailoring() -> TailoringEngine:
+    return TailoringEngine()
+
+
+def _open_exporter() -> ATSExporter:
+    return ATSExporter()
 
 
 @click.group()
@@ -327,3 +338,77 @@ def career_jd_analyze(
     finally:
         analyzer.close()
         master.close()
+
+
+@career.command("tailor")
+@click.argument("jd_id")
+@click.option("--variant", default="sde_fullstack")
+@click.option("--opp-id", default="")
+def career_tailor(jd_id: str, variant: str, opp_id: str) -> None:
+    """Create a truthful tailored resume draft anchored to verified master items."""
+    analyzer = _open_jd_analyzer()
+    master = _open_master()
+    engine = _open_tailoring()
+    try:
+        jd = analyzer.get_jd(jd_id)
+        if jd is None:
+            raise click.ClickException(f"JD not found: {jd_id}")
+        draft = engine.create_tailored_draft(
+            master, jd, base_variant=variant, opportunity_id=opp_id
+        )
+        click.echo(json.dumps(draft.to_dict(), indent=2))
+    except (SecurityBlockError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        analyzer.close()
+        master.close()
+        engine.close()
+
+
+@career.command("export")
+@click.argument("draft_id")
+@click.option("--out-dir", required=True)
+@click.option("--opp-id", default="")
+@click.option("--format", "formats", multiple=True, default=("docx", "pdf"))
+def career_export(
+    draft_id: str, out_dir: str, opp_id: str, formats: tuple[str, ...]
+) -> None:
+    """Export ATS single-column 1-page DOCX/PDF after N3 faithfulness check."""
+    engine = _open_tailoring()
+    master = _open_master()
+    exporter = _open_exporter()
+    try:
+        draft = engine.get_draft(draft_id)
+        if draft is None:
+            raise click.ClickException(f"Draft not found: {draft_id}")
+        res = exporter.export_resume(
+            draft,
+            master,
+            out_dir,
+            formats=formats or ("docx", "pdf"),
+            opportunity_id=opp_id,
+        )
+        click.echo(json.dumps(res.to_dict(), indent=2))
+    except (
+        FaithfulnessViolationError,
+        PageLimitExceededError,
+        SecurityBlockError,
+        ValueError,
+    ) as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        engine.close()
+        master.close()
+        exporter.close()
+
+
+@career.command("versions")
+@click.option("--opp-id", default=None)
+def career_versions(opp_id: Optional[str]) -> None:
+    """List immutable exported resume versions and SHA-256 hashes."""
+    exporter = _open_exporter()
+    try:
+        vers = exporter.list_versions(opportunity_id=opp_id)
+        click.echo(json.dumps([v.to_dict() for v in vers], indent=2))
+    finally:
+        exporter.close()
