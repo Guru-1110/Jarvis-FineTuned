@@ -254,3 +254,27 @@ class MorningDigestAgent(ToolUsingAgent):
                 "sources_used": sources,
             },
         )
+
+    @staticmethod
+    def build_grounded_briefing(
+        target_date: Any = None,
+        *,
+        planner_db_path: str = "",
+        scheduler_db_path: str = "",
+    ) -> dict[str, Any]:
+        """Generate a zero-fabrication F17 daily briefing backed by stored records."""
+        from openjarvis.agents.planner import PlannerStore
+        from openjarvis.scheduler.store import SchedulerStore
+
+        planner = PlannerStore(db_path=planner_db_path or None)
+        sched = SchedulerStore(
+            scheduler_db_path or str(get_config_dir() / "scheduler.db")
+        )
+        try:
+            briefing = planner.build_grounded_briefing(
+                target_date, scheduler_store=sched
+            )
+            return briefing.to_dict()
+        finally:
+            planner.close()
+            sched.close()

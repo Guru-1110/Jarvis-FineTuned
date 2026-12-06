@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, List, Optional, Sequence
 
 from openjarvis.core.events import EventType, get_event_bus
 from openjarvis.core.types import Message, Role
-from openjarvis.memory.store import RECALLABLE_TRUST_TIERS
+from openjarvis.memory.store import RECALLABLE_TRUST_TIERS, parse_expires_at
 from openjarvis.tools.storage._stubs import MemoryBackend, RetrievalResult
 
 if TYPE_CHECKING:
@@ -51,7 +52,13 @@ def _result_trusted_for_recall(result: RetrievalResult) -> bool:
     if not isinstance(metadata, Mapping):
         return False
     tier = str(metadata.get("trust", "") or "").strip().lower()
-    return tier in RECALLABLE_TRUST_TIERS
+    if tier not in RECALLABLE_TRUST_TIERS:
+        return False
+    if "expires_at" in metadata and metadata.get("expires_at") is not None:
+        exp_ts = parse_expires_at(metadata.get("expires_at"), fail_closed_invalid=True)
+        if exp_ts is not None and time.time() >= exp_ts:
+            return False
+    return True
 
 
 def _trusted_results(

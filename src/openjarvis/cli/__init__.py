@@ -111,6 +111,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.daemon_cmd import restart, start, status, stop
     from openjarvis.cli.digest_cmd import digest
     from openjarvis.cli.doctor_cmd import doctor
+    from openjarvis.cli.dsa_cmd import dsa
     from openjarvis.cli.eval_cmd import eval_group
     from openjarvis.cli.feedback_cmd import feedback_group
     from openjarvis.cli.gateway_cmd import gateway
@@ -124,6 +125,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.operators_cmd import operators
     from openjarvis.cli.optimize_cmd import optimize_group
     from openjarvis.cli.pearl_cmd import pearl
+    from openjarvis.cli.plan_cmd import plan
     from openjarvis.cli.quickstart_cmd import quickstart
     from openjarvis.cli.registry_cmd import registry
     from openjarvis.cli.scheduler_cmd import scheduler
@@ -172,6 +174,8 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(config, "config")
     cli.add_command(connect, "connect")
     cli.add_command(digest, "digest")
+    cli.add_command(dsa, "dsa")
+    cli.add_command(plan, "plan")
     cli.add_command(killswitch, "killswitch")
     cli.add_command(killswitch, "ks")
     cli.add_command(halt_cmd, "halt")

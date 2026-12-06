@@ -698,7 +698,9 @@ def is_memory_write_tool(tool_name: str, params: Optional[Any] = None) -> bool:
         action = ""
         if hasattr(params, "get"):
             action = str(params.get("action", "") or "").strip().lower()
-        return action != "read"
+        return action not in (
+            {"read", "suggest"} if tool_name == "memory_manage" else {"read"}
+        )
     return False
 
 

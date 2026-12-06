@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from dataclasses import dataclass
 from typing import Any, List, Optional
 
 from openjarvis.core.types import Message, Role
@@ -28,6 +29,15 @@ _DEFAULT_SYSTEM_PROMPT = (
     "Respond with ONLY a JSON array of short fact strings (each under 200 "
     "characters). If there is nothing worth remembering, respond with []."
 )
+
+
+@dataclass(slots=True)
+class ExtractedFact:
+    """Fact distilled by FactExtractor along with provenance metadata."""
+
+    text: str
+    confidence: float = 0.8
+    source_type: str = "session_extract"
 
 
 class FactExtractor:
@@ -54,6 +64,15 @@ class FactExtractor:
 
     def extract(self, user_text: str, assistant_text: str = "") -> List[str]:
         """Return durable facts from the exchange. Never raises."""
+        return [
+            item.text
+            for item in self.extract_with_provenance(user_text, assistant_text)
+        ]
+
+    def extract_with_provenance(
+        self, user_text: str, assistant_text: str = ""
+    ) -> List[ExtractedFact]:
+        """Return structured ExtractedFact entries with confidence metadata."""
         user_text = (user_text or "").strip()
         if not user_text:
             return []
@@ -88,31 +107,55 @@ class FactExtractor:
         else:
             content = str(result)
 
-        return self._parse(content)
+        return self._parse_with_provenance(content)
 
     # -- parsing ------------------------------------------------------------
 
     def _parse(self, content: str) -> List[str]:
         """Parse model output into a clean, deduped, capped list of facts."""
+        return [item.text for item in self._parse_with_provenance(content)]
+
+    def _parse_with_provenance(self, content: str) -> List[ExtractedFact]:
         if not content or not content.strip():
             return []
 
-        raw = self._coerce_to_list(content)
-
-        facts: List[str] = []
+        raw_items = self._coerce_structured_list(content)
+        facts: List[ExtractedFact] = []
         seen: set[str] = set()
-        for item in raw:
-            fact = self._clean_fact(item)
+        for raw_text, confidence in raw_items:
+            fact = self._clean_fact(raw_text)
             if not fact:
                 continue
             key = fact.lower()
             if key in seen:
                 continue
             seen.add(key)
-            facts.append(fact)
+            facts.append(ExtractedFact(text=fact, confidence=confidence))
             if len(facts) >= self._max_facts_per_turn:
                 break
         return facts
+
+    def _coerce_structured_list(self, content: str) -> List[tuple[str, float]]:
+        match = re.search(r"\[.*\]", content, re.DOTALL)
+        if match:
+            try:
+                parsed = json.loads(match.group(0))
+                if isinstance(parsed, list):
+                    structured: List[tuple[str, float]] = []
+                    for entry in parsed:
+                        if isinstance(entry, dict):
+                            txt = str(entry.get("text", "") or entry.get("fact", ""))
+                            try:
+                                conf = float(entry.get("confidence", 0.85))
+                            except (TypeError, ValueError):
+                                conf = 0.85
+                            structured.append((txt, max(0.0, min(1.0, conf))))
+                        else:
+                            structured.append((str(entry), 0.85))
+                    return structured
+            except (json.JSONDecodeError, ValueError):
+                pass
+        return [(line, 0.75) for line in self._coerce_to_list(content)]
 
     def _coerce_to_list(self, content: str) -> List[str]:
         """Best-effort conversion of model output to a list of strings."""
@@ -152,4 +195,4 @@ class FactExtractor:
         return fact
 
 
-__all__ = ["FactExtractor"]
+__all__ = ["ExtractedFact", "FactExtractor"]

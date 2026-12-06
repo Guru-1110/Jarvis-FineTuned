@@ -341,8 +341,196 @@ class CancelScheduledTaskTool(BaseTool):
             )
 
 
+@ToolRegistry.register("create_task")
+class CreateDeadlineTaskTool(BaseTool):
+    """Create a deadline/recurring todo task with automatic reminders."""
+
+    tool_id = "create_task"
+    _scheduler: Optional[Any] = None
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name="create_task",
+            description=(
+                "Create a deadline or recurring task with automated 7d/1d/2h "
+                "reminders and optional source link."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Task title."},
+                    "deadline_at": {
+                        "type": "string",
+                        "description": "Optional ISO-8601 deadline timestamp.",
+                    },
+                    "recurrence_spec": {
+                        "type": "string",
+                        "description": (
+                            "Optional recurrence: daily, weekly, every N days, "
+                            "interval:<sec>, cron:<expr>."
+                        ),
+                    },
+                    "source_type": {"type": "string", "description": "Origin type."},
+                    "source_id": {"type": "string", "description": "Origin record id."},
+                    "estimated_minutes": {"type": "integer", "default": 30},
+                    "priority": {"type": "integer", "default": 2},
+                    "urgent": {"type": "boolean", "default": False},
+                },
+                "required": ["title"],
+            },
+            category="scheduler",
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        if blocked := self._kill_switch_blocked():
+            return blocked
+        if self._scheduler is None:
+            return ToolResult(
+                tool_name=self.spec.name,
+                content="Scheduler not available.",
+                success=False,
+            )
+        title = str(params.get("title", "") or "").strip()
+        if not title:
+            return ToolResult(
+                tool_name=self.spec.name,
+                content="Missing required parameter: title.",
+                success=False,
+            )
+        try:
+            item = self._scheduler.create_deadline_task(
+                title=title,
+                description=str(params.get("description", "") or ""),
+                deadline_at=params.get("deadline_at"),
+                recurrence_spec=str(params.get("recurrence_spec", "") or ""),
+                source_type=str(params.get("source_type", "user") or "user"),
+                source_id=str(params.get("source_id", "") or ""),
+                priority=int(params.get("priority", 2)),
+                estimated_minutes=int(params.get("estimated_minutes", 30)),
+                urgent=bool(params.get("urgent", False)),
+            )
+            return ToolResult(
+                tool_name=self.spec.name,
+                content=json.dumps(item.to_dict()),
+                success=True,
+            )
+        except Exception as exc:
+            return ToolResult(
+                tool_name=self.spec.name,
+                content=f"Failed to create task: {exc}",
+                success=False,
+            )
+
+
+@ToolRegistry.register("complete_task")
+class CompleteDeadlineTaskTool(BaseTool):
+    """Complete a deadline task and advance recurrence if configured."""
+
+    tool_id = "complete_task"
+    _scheduler: Optional[Any] = None
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name="complete_task",
+            description="Mark a deadline task done and advance recurring tasks.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "task_id": {
+                        "type": "string",
+                        "description": "Task id to complete.",
+                    },
+                },
+                "required": ["task_id"],
+            },
+            category="scheduler",
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        if blocked := self._kill_switch_blocked():
+            return blocked
+        if self._scheduler is None:
+            return ToolResult(
+                tool_name=self.spec.name,
+                content="Scheduler not available.",
+                success=False,
+            )
+        task_id = str(params.get("task_id", "") or "").strip()
+        if not task_id:
+            return ToolResult(
+                tool_name=self.spec.name,
+                content="Missing required parameter: task_id.",
+                success=False,
+            )
+        try:
+            done_item, next_item = self._scheduler.complete_deadline_task(task_id)
+            return ToolResult(
+                tool_name=self.spec.name,
+                content=json.dumps(
+                    {
+                        "completed": done_item.to_dict(),
+                        "next_task": next_item.to_dict() if next_item else None,
+                    }
+                ),
+                success=True,
+            )
+        except Exception as exc:
+            return ToolResult(
+                tool_name=self.spec.name,
+                content=f"Failed to complete task: {exc}",
+                success=False,
+            )
+
+
+@ToolRegistry.register("list_tasks")
+class ListDeadlineTasksTool(BaseTool):
+    """List deadline/recurring tasks."""
+
+    tool_id = "list_tasks"
+    _scheduler: Optional[Any] = None
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name="list_tasks",
+            description="List deadline and recurring tasks.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "status": {"type": "string"},
+                    "include_done": {"type": "boolean", "default": True},
+                },
+            },
+            category="scheduler",
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        if blocked := self._kill_switch_blocked():
+            return blocked
+        if self._scheduler is None:
+            return ToolResult(
+                tool_name=self.spec.name,
+                content="Scheduler not available.",
+                success=False,
+            )
+        items = self._scheduler.list_deadline_tasks(
+            status=params.get("status"),
+            include_done=bool(params.get("include_done", True)),
+        )
+        return ToolResult(
+            tool_name=self.spec.name,
+            content=json.dumps([t.to_dict() for t in items]),
+            success=True,
+        )
+
+
 __all__ = [
     "CancelScheduledTaskTool",
+    "CompleteDeadlineTaskTool",
+    "CreateDeadlineTaskTool",
+    "ListDeadlineTasksTool",
     "ListScheduledTasksTool",
     "PauseScheduledTaskTool",
     "ResumeScheduledTaskTool",
