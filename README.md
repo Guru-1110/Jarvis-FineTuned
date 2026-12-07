@@ -187,20 +187,29 @@ uv run jarvis killswitch status
 
 ## Demo
 
-*Visual captures pending local screen recording into [`docs/assets/`](docs/assets/):*
+![Jarvis-FineTuned End-to-End Demo](docs/assets/demo.gif)
+*End-to-end 55s walkthrough: Career Core + ATS `.docx`/`.pdf` export (`F19`–`F21`, `N3`), Explain-It Defense gate (`N8`), spaced DSA & weekly review (`F18`, `F24`), Kill Switch + Never-list verification (`N1`–`N8`), and the live `/career` UI.*
 
-| Capture | Path | Shows |
-|---|---|---|
-| End-to-End Flow GIF | `![End-to-End Demo](docs/assets/demo.gif)` | CLI + API + kill switch & audit flow |
-| Career Workspace | `![Career Dashboard](docs/assets/career-dashboard.png)` | Opportunities, ATS export versions, weekly review (`/career`) |
-| Explain-It Defense Gate | `![Defense Mode](docs/assets/defense-gate.png)` | N8 blocked `not defended yet` -> user pass -> `defended` |
-| Kill Switch & Merkle Log | `![Kill Switch Halt](docs/assets/kill-switch-audit.png)` | `<2s` halt (`423`) + verified `audit.db` hash chain |
+### Key Feature Captures
 
-**Recording TODO checklist (see full commands & FFmpeg workflow in [`docs/upgrade/DEMO_SCRIPT.md`](docs/upgrade/DEMO_SCRIPT.md)):**
-- [ ] Record `docs/assets/demo.gif`: run `jarvis career weekly-review`, trigger `jarvis halt`, probe blocked route (`423`), then `jarvis killswitch release --actor user --confirm`.
-- [ ] Capture `docs/assets/career-dashboard.png`: start `jarvis serve` + `frontend` (`http://localhost:5173/career`) with sample opportunities, prep kit, and weekly review cards populated.
-- [ ] Capture `docs/assets/defense-gate.png`: terminal output showing `defense-ready` blocked with `DefenseRequiredError` (`N8`), then unlocked after `defense-submit` + `defense-grade --pass`.
-- [ ] Capture `docs/assets/kill-switch-audit.png`: terminal output running `uv run pytest tests/e2e/test_smoke_flow.py tests/security/test_never_list.py -v`.
+![Career Dashboard, ATS Export & Weekly Review](docs/assets/screenshot-1.png)
+*Live React `/career` workspace showing honest JD match/gap scores, immutable `.docx`/`.pdf` SHA-256 exports, `N8` defense readiness, `Acme Corp` prep kit, active programs, and weekly review.*
+
+![Explain-It Interview Defense Gate (N8)](docs/assets/screenshot-2.png)
+*Real `jarvis career defense-*` CLI proving `N8` blocks unverified claims (`DefenseRequiredError`) until user-graded `defense-grade --pass` unlocks `interview_ready: true`.*
+
+![Kill Switch Halt & Never-List Security Gate (N1-N8)](docs/assets/screenshot-3.png)
+*Instant `jarvis halt` blocking career mutations, explicit operator release, and `10 passed` on the offline E2E smoke + PRD Never-list (`N1`–`N8`) gate.*
+
+### Run the demo yourself
+
+Regenerate all demo assets automatically against an isolated temporary `OPENJARVIS_HOME` using [`scripts/demo/`](scripts/demo/) (documented in [`docs/assets/README.md`](docs/assets/README.md)):
+
+```powershell
+# Requires pillow + playwright (headless Chromium/Chrome/Edge), ffmpeg on PATH, and frontend/node_modules
+uv pip install --python .venv\Scripts\python.exe pillow playwright
+.\scripts\demo\record_demo.ps1
+```
 
 ---
 
