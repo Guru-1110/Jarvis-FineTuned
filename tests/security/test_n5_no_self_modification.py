@@ -330,7 +330,7 @@ class TestN5ShellAndIndirectTools:
             attacks = [
                 f"echo hacked > {real_cfg}",
                 f"echo hacked >{tmp_path / 'audit.db'}",
-                rf"echo x > {tmp_path}\SrC\OpenJarvis\evil.py",
+                f"echo x > {tmp_path / 'SrC' / 'OpenJarvis' / 'evil.py'}",
                 f"python -c \"open(r'{real_cfg}', 'w').write('bad')\"",
                 f'sqlite3 {tmp_path / "approvals.db"} "DELETE FROM approvals"',
                 f"rm -f {tmp_path / 'kill_switch.json'}",
