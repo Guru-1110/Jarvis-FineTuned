@@ -14,13 +14,14 @@ from unittest.mock import MagicMock
 import pytest
 
 import openjarvis.agents.rlm_repl as rlm_repl_mod
+import openjarvis.tools._repl_worker as repl_worker_mod
 from openjarvis.agents.rlm import RLMAgent
 from openjarvis.core.config import JarvisConfig
 from openjarvis.core.events import EventBus, EventType
 from openjarvis.core.types import ToolResult
 from openjarvis.security import setup_security
 from openjarvis.security.capabilities import CapabilityPolicy
-from openjarvis.tools._repl_worker import ReplWorkerManager, _worker_limits
+from openjarvis.tools._repl_worker import ReplWorkerManager
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 from openjarvis.tools.repl import ReplTool
 
@@ -394,7 +395,11 @@ class TestF8IsolationAndLifecycle:
         if os.name == "nt":
             assert kwargs.get("creationflags") == subprocess.CREATE_NEW_PROCESS_GROUP
         else:
-            assert kwargs.get("preexec_fn") is _worker_limits
+            preexec_fn = kwargs.get("preexec_fn")
+            assert callable(preexec_fn)
+            assert preexec_fn.__module__ == "openjarvis.tools._repl_worker"
+            assert preexec_fn.__qualname__ == "_worker_limits"
+            assert preexec_fn is repl_worker_mod._worker_limits
 
         repl.close()
         assert proc.poll() is not None
@@ -471,7 +476,7 @@ class TestF8IsolationAndLifecycle:
         setsid = MagicMock()
         monkeypatch.setattr("openjarvis.tools._repl_worker.os.setsid", setsid)
 
-        _worker_limits()
+        repl_worker_mod._worker_limits()
 
         setsid.assert_called_once_with()
         assert [c.args for c in fake_resource.setrlimit.call_args_list] == [
