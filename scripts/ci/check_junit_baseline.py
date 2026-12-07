@@ -13,6 +13,63 @@ import argparse
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Iterable, Optional
+
+_PLATFORM_ALIASES: dict[str, str] = {
+    "win": "windows",
+    "win32": "windows",
+    "windows": "windows",
+    "linux": "linux",
+    "linux2": "linux",
+    "darwin": "darwin",
+    "macos": "darwin",
+    "osx": "darwin",
+}
+
+
+def normalize_platform_name(raw: Optional[str] = None) -> str:
+    """Normalize a platform identifier (e.g. ``win32`` -> ``windows``)."""
+    value = (raw if raw is not None else sys.platform).strip().lower()
+    if value in _PLATFORM_ALIASES:
+        return _PLATFORM_ALIASES[value]
+    if value.startswith("linux"):
+        return "linux"
+    if value.startswith("win"):
+        return "windows"
+    return value
+
+
+def load_baseline(
+    baseline_arg: Optional[str],
+    *,
+    baseline_platforms: Optional[Iterable[str]] = None,
+    current_platform: Optional[str] = None,
+) -> tuple[set[str], str]:
+    """Load baseline failure IDs unless empty or scoped to another OS.
+
+    Returns ``(baseline_ids, description)``.
+    """
+    if baseline_arg is None:
+        return set(), "empty (none)"
+    cleaned = baseline_arg.strip()
+    if not cleaned or cleaned.lower() == "none":
+        return set(), "empty (none)"
+
+    if baseline_platforms is not None:
+        allowed = {normalize_platform_name(p) for p in baseline_platforms}
+        if "all" not in allowed:
+            active_os = normalize_platform_name(current_platform)
+            if active_os not in allowed:
+                scoped = ",".join(sorted(allowed))
+                return set(), f"empty (baseline scoped to {scoped}; active={active_os})"
+
+    baseline_path = Path(cleaned)
+    ids = {
+        line.strip()
+        for line in baseline_path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    return ids, str(baseline_path)
 
 
 def parse_junit(junit_path: Path) -> tuple[int, int, int, int, list[str]]:
@@ -59,9 +116,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--junit", required=True, type=Path, help="JUnit XML path.")
     parser.add_argument(
         "--baseline",
-        type=Path,
+        type=str,
         default=None,
-        help="File with known baseline failing test IDs (classname::name).",
+        help=(
+            "File with known baseline failing test IDs (classname::name). "
+            "Omit or pass ''/'none' for an empty baseline."
+        ),
+    )
+    parser.add_argument(
+        "--baseline-platform",
+        nargs="+",
+        default=None,
+        help=(
+            "Platform(s) on which --baseline applies (e.g. 'windows'). "
+            "Non-matching platforms use an empty baseline."
+        ),
+    )
+    parser.add_argument(
+        "--platform",
+        type=str,
+        default=None,
+        help="Override platform detection (defaults to sys.platform).",
     )
     parser.add_argument(
         "--strict",
@@ -111,16 +186,15 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"STRICT_FAILURE: {tid}", file=sys.stderr)
             exit_code = 1
     else:
-        baseline: set[str] = set()
-        if args.baseline is not None:
-            baseline = {
-                line.strip()
-                for line in args.baseline.read_text(encoding="utf-8").splitlines()
-                if line.strip() and not line.strip().startswith("#")
-            }
+        baseline, baseline_desc = load_baseline(
+            args.baseline,
+            baseline_platforms=args.baseline_platform,
+            current_platform=args.platform,
+        )
         failed_set = set(failed)
         new_failures = sorted(failed_set - baseline)
         baseline_hits = sorted(failed_set & baseline)
+        print(f"baseline_source={baseline_desc}")
         print(
             f"baseline_hits_in_run={len(baseline_hits)} "
             f"new_failures={len(new_failures)}"
