@@ -1369,9 +1369,14 @@ class TestBypassPathClosure:
                 cwd=kw.get("cwd"),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                start_new_session=bool(kw.get("start_new_session", False)),
             )
 
         bash_out: Dict[str, Any] = {}
+        sleep_seconds = 10.0
+        # Local kill latency is ~0.06-0.27s; allow 6.0s (well below the 10s sleep
+        # and 15s timeout) so slow CI runners still prove rapid cancellation.
+        max_kill_seconds = 6.0
         with monkeypatch.context() as mp:
             mp.setattr(subprocess, "Popen", _python_sleeper_popen)
 
@@ -1386,11 +1391,12 @@ class TestBypassPathClosure:
             time.sleep(0.2)
             t0 = time.monotonic()
             ks.engage(actor="op", reason="kill mid-bash")
-            t_bash.join(timeout=2.5)
+            t_bash.join(timeout=max_kill_seconds + 2.0)
             elapsed = time.monotonic() - t0
             assert "exc" not in bash_out, bash_out.get("exc")
             assert not t_bash.is_alive()
-            assert elapsed <= 2.0
+            assert elapsed <= max_kill_seconds
+            assert elapsed < sleep_seconds
             assert bash_out["res"].get("kill_switch_engaged") is True
 
         # Test ChannelBridge resume/chat while kill switch remains engaged

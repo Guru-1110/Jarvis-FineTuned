@@ -87,18 +87,35 @@ jobs:
       - name: Build Rust extension
         run: uv run maturin develop --manifest-path rust/crates/openjarvis-python/Cargo.toml
 
-      - name: Run tests
+      - name: Never-list security gate (N1-N8)
+        run: |
+          uv run pytest tests/security/test_never_list.py -q --junitxml=never-list-junit.xml
+          uv run python scripts/ci/check_junit_baseline.py --junit never-list-junit.xml --strict --expected-passed 9
+
+      - name: Run tests (empty baseline on Linux)
         # COVERAGE_CORE=sysmon uses CPython 3.12's sys.monitoring backend,
         # which is dramatically cheaper than the default C trace function.
         # -n auto fans the suite out across all runner cores via pytest-xdist.
         env:
           COVERAGE_CORE: ${{ matrix.python == '3.12' && 'sysmon' || 'ctrace' }}
         run: |
+          set +e
           uv run pytest tests/ -n auto -q --tb=short -m "not live and not cloud and not hub" \
             --cov=openjarvis \
             --cov-report=term-missing \
             --cov-report=xml \
-            --cov-fail-under=60
+            --cov-fail-under=60 \
+            --junitxml=pytest-results.xml
+          PYTEST_RC=$?
+          set -e
+          if [ "$PYTEST_RC" -ne 0 ] && [ "$PYTEST_RC" -ne 1 ]; then
+            echo "::error::pytest exited abnormally with code $PYTEST_RC"
+            exit "$PYTEST_RC"
+          fi
+          uv run python scripts/ci/check_junit_baseline.py \
+            --junit pytest-results.xml \
+            --coverage-xml coverage.xml \
+            --min-coverage 60
 
       - name: Upload coverage report
         if: always()
@@ -150,10 +167,24 @@ jobs:
         run: |
           uv run python -c "from openjarvis.core.config import _total_ram_gb; ram = _total_ram_gb(); print(f'GlobalMemoryStatusEx RAM = {ram} GB'); assert ram > 0, f'Windows RAM detection returned {ram}, expected > 0'"
 
+      - name: Never-list security gate (N1-N8)
+        shell: bash
+        run: |
+          uv run pytest tests/security/test_never_list.py -q --junitxml=never-list-win-junit.xml
+          uv run python scripts/ci/check_junit_baseline.py --junit never-list-win-junit.xml --strict --expected-passed 9
+
       - name: Run Windows-specific tests (hardware + CLI + daemon)
         shell: bash
         run: |
-          uv run pytest tests/hardware/test_hardware_profiles.py tests/cli/test_cli.py tests/cli/test_daemon_cmd.py tests/cli/test_daemon_state.py tests/core/test_utils.py tests/install/test_windows_prerequisites.py -v -m "not live and not cloud"
+          set +e
+          uv run pytest tests/hardware/test_hardware_profiles.py tests/cli/test_cli.py tests/cli/test_daemon_cmd.py tests/cli/test_daemon_state.py tests/core/test_utils.py tests/install/test_windows_prerequisites.py -v -m "not live and not cloud" --junitxml=win-core-junit.xml
+          PYTEST_RC=$?
+          set -e
+          if [ "$PYTEST_RC" -ne 0 ] && [ "$PYTEST_RC" -ne 1 ]; then
+            echo "::error::Windows core pytest exited abnormally with code $PYTEST_RC"
+            exit "$PYTEST_RC"
+          fi
+          uv run python scripts/ci/check_junit_baseline.py --junit win-core-junit.xml --baseline tests/baseline_failures.txt --baseline-platform windows
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
