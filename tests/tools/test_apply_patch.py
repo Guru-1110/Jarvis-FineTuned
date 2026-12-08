@@ -7,6 +7,11 @@ import pytest
 from openjarvis.tools.apply_patch import ApplyPatchTool
 
 
+@pytest.fixture(autouse=True)
+def _workspace_tmp(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(tmp_path))
+
+
 class TestApplyPatchTool:
     def test_spec(self):
         tool = ApplyPatchTool()

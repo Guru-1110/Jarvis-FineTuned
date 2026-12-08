@@ -9,6 +9,7 @@ from typing import Any, List, Optional, Tuple
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
+from openjarvis.tools._paths import guard_tool_path, init_path_policy
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 # ---------------------------------------------------------------------------
@@ -97,6 +98,15 @@ class DatabaseQueryTool(BaseTool):
     """Execute SQL queries against SQLite or PostgreSQL databases."""
 
     tool_id = "db_query"
+
+    def __init__(
+        self,
+        allowed_dirs: Optional[List[str]] = None,
+        allow_unrestricted_paths: Optional[bool] = None,
+    ) -> None:
+        self._allowed_dirs, self._allow_unrestricted = init_path_policy(
+            allowed_dirs, allow_unrestricted_paths
+        )
 
     @property
     def spec(self) -> ToolSpec:
@@ -208,12 +218,20 @@ class DatabaseQueryTool(BaseTool):
             query,
             _re.IGNORECASE,
         ):
-            if reason := protected_path_reason(_m.group(1)):
+            target_db = _m.group(1)
+            if reason := protected_path_reason(target_db):
                 return ToolResult(
                     tool_name="db_query",
                     content=f"Access denied (N5): cannot attach/write {reason}.",
                     success=False,
                 )
+            if denied := guard_tool_path(
+                "db_query",
+                target_db,
+                self._allowed_dirs,
+                allow_unrestricted=self._allow_unrestricted,
+            ):
+                return denied
 
         if db_path:
             if not read_only:
@@ -231,6 +249,13 @@ class DatabaseQueryTool(BaseTool):
                     content=f"Access denied: {db_path} is a sensitive file.",
                     success=False,
                 )
+            if denied := guard_tool_path(
+                "db_query",
+                p,
+                self._allowed_dirs,
+                allow_unrestricted=self._allow_unrestricted,
+            ):
+                return denied
 
         # Build connection string
         if read_only and db_path:

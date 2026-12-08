@@ -208,3 +208,308 @@ class TestFix2ProfileRootStartupGuard:
         monkeypatch.setenv("OPENJARVIS_ALLOW_PERSONAL_CWD", "1")
         env_res = CliRunner().invoke(cli, ["config", "path"])
         assert env_res.exit_code == 0, env_res.output
+
+
+class TestFix3SharedPathGuard:
+    """FIX-3: Shared path_guard enforced across all file tools, ingestion, API, CLI."""
+
+    def test_traversal_symlink_junction_and_windows_case_normalization(
+        self, tmp_path: Path
+    ) -> None:
+        import sys
+
+        from openjarvis.security.path_guard import check_path_allowed, is_path_within
+
+        ws = tmp_path / "WorkSpace"
+        ws.mkdir()
+        outside = tmp_path / "Outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("top secret", encoding="utf-8")
+        (ws / "ok.txt").write_text("workspace ok", encoding="utf-8")
+        sibling = tmp_path / "WorkSpace_Evil"
+        sibling.mkdir()
+        (sibling / "sib.txt").write_text("sibling", encoding="utf-8")
+
+        # Allowed inside workspace and case-variant on Windows
+        assert is_path_within(ws / "ok.txt", [str(ws)]) is True
+        if sys.platform == "win32":
+            mixed = str(ws / "ok.txt").lower()
+            assert is_path_within(mixed, [str(ws).upper()]) is True
+
+        # Traversal and sibling-prefix escapes blocked
+        assert (
+            check_path_allowed(ws / ".." / "Outside" / "secret.txt", [str(ws)])
+            is not None
+        )
+        assert check_path_allowed(sibling / "sib.txt", [str(ws)]) is not None
+
+        # Symlink escape blocked
+        sym = ws / "sym_out"
+        try:
+            sym.symlink_to(outside, target_is_directory=True)
+        except OSError:
+            pass
+        else:
+            assert check_path_allowed(sym / "secret.txt", [str(ws)]) is not None
+
+        # NTFS junction escape blocked on Windows
+        if sys.platform == "win32":
+            import _winapi
+
+            junc = ws / "junc_out"
+            try:
+                _winapi.CreateJunction(str(outside), str(junc))
+            except OSError:
+                pass
+            else:
+                assert check_path_allowed(junc / "secret.txt", [str(ws)]) is not None
+
+    def test_tools_enforce_allowed_dirs_and_sensitive_files(
+        self, tmp_path: Path
+    ) -> None:
+        import sqlite3
+        import subprocess
+        from unittest.mock import MagicMock, patch
+
+        from openjarvis.tools.apply_patch import ApplyPatchTool
+        from openjarvis.tools.audio_tool import AudioTranscribeTool
+        from openjarvis.tools.browser import BrowserScreenshotTool
+        from openjarvis.tools.db_query import DatabaseQueryTool
+        from openjarvis.tools.git_tool import (
+            GitCommitTool,
+            GitDiffTool,
+            GitLogTool,
+            GitStatusTool,
+        )
+        from openjarvis.tools.pdf_tool import PDFExtractTool
+        from openjarvis.tools.storage.ingest import ingest_path
+        from openjarvis.tools.storage_tools import MemoryIndexTool
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+
+        # 1. PDFExtractTool
+        out_pdf = outside / "secret.pdf"
+        out_pdf.write_bytes(b"%PDF-1.4 secret")
+        pdf_res = PDFExtractTool(allowed_dirs=[str(ws)]).execute(file_path=str(out_pdf))
+        assert pdf_res.success is False
+        assert "outside allowed directories" in pdf_res.content
+
+        # 2. ApplyPatchTool
+        out_txt = outside / "target.txt"
+        out_txt.write_text("a\nb\n", encoding="utf-8")
+        patch_diff = f"--- a/{out_txt}\n+++ b/{out_txt}\n@@ -1,2 +1,2 @@\n-a\n+x\n b\n"
+        patch_res = ApplyPatchTool(allowed_dirs=[str(ws)]).execute(
+            patch=patch_diff, path=str(out_txt), backup=False
+        )
+        assert patch_res.success is False
+        assert "outside allowed directories" in patch_res.content
+        assert out_txt.read_text(encoding="utf-8") == "a\nb\n"
+
+        # 3. AudioTranscribeTool (outside path AND .env sensitive check)
+        out_audio = outside / "voice.mp3"
+        out_audio.write_bytes(b"\x00" * 16)
+        env_in_ws = ws / ".env"
+        env_in_ws.write_text("API=secret", encoding="utf-8")
+        audio_tool = AudioTranscribeTool(allowed_dirs=[str(ws)])
+        assert audio_tool.execute(file_path=str(out_audio)).success is False
+        assert (
+            "sensitive" in audio_tool.execute(file_path=str(env_in_ws)).content.lower()
+        )
+
+        # 4. DatabaseQueryTool (db_path and ATTACH)
+        out_db = outside / "outside.db"
+        conn = sqlite3.connect(str(out_db))
+        conn.execute("CREATE TABLE t (x INT)")
+        conn.commit()
+        conn.close()
+        db_tool = DatabaseQueryTool(allowed_dirs=[str(ws)])
+        db_res = db_tool.execute(query="SELECT * FROM t", db_path=str(out_db))
+        assert db_res.success is False
+        assert "outside allowed directories" in db_res.content
+        att_res = db_tool.execute(
+            query=f"ATTACH DATABASE '{out_db}' AS ext", read_only=False
+        )
+        assert att_res.success is False
+        assert "outside allowed directories" in att_res.content
+        assert db_tool.execute(query="SELECT 1").success is True
+
+        # 5. Git tools
+        subprocess.run(["git", "init", str(outside)], check=True, capture_output=True)
+        for cls in (GitStatusTool, GitDiffTool, GitLogTool):
+            gres = cls(allowed_dirs=[str(ws)]).execute(repo_path=str(outside))
+            assert gres.success is False
+            assert "outside allowed directories" in gres.content
+        c_res = GitCommitTool(allowed_dirs=[str(ws)]).execute(
+            message="msg", repo_path=str(outside)
+        )
+        assert c_res.success is False
+        assert "outside allowed directories" in c_res.content
+
+        # 6. MemoryIndexTool & ingest_path
+        backend = MagicMock()
+        out_note = outside / "note.txt"
+        out_note.write_text("word " * 20, encoding="utf-8")
+        mi_res = MemoryIndexTool(backend, allowed_dirs=[str(ws)]).execute(
+            path=str(out_note)
+        )
+        assert mi_res.success is False
+        assert "outside allowed directories" in mi_res.content
+
+        env_out = ws / ".env"
+        with pytest.raises(PermissionError, match="sensitive"):
+            ingest_path(env_out)
+
+        # 7. BrowserScreenshotTool
+        shot_out = outside / "shot.png"
+        fake_page = MagicMock()
+        fake_page.screenshot.return_value = b"\x89PNGdata"
+        fake_session = MagicMock()
+        fake_session.page = fake_page
+        with patch("openjarvis.tools.browser._session", fake_session):
+            shot_tool = BrowserScreenshotTool(allowed_dirs=[str(ws)])
+            b_res = shot_tool.execute(path=str(shot_out))
+            assert b_res.success is False
+            assert "outside allowed directories" in b_res.content
+            assert not shot_out.exists()
+            assert shot_tool.execute().success is True
+
+    def test_capability_requirements_include_file_access(self) -> None:
+        from openjarvis.security.capabilities import (
+            DEFAULT_TOOL_CAPABILITIES,
+            Capability,
+        )
+
+        assert Capability.FILE_READ in DEFAULT_TOOL_CAPABILITIES["memory_index"]
+        assert Capability.FILE_WRITE in DEFAULT_TOOL_CAPABILITIES["browser_screenshot"]
+
+    def test_api_memory_index_and_connector_enforce_allowed_dirs_without_workspace_env(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        pytest.importorskip("fastapi")
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from openjarvis.server.api_routes import include_all_routes
+        from openjarvis.server.connectors_router import create_connectors_router
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        out_doc = outside / "doc.txt"
+        out_doc.write_text("private content", encoding="utf-8")
+
+        cfg_path = tmp_path / "config.toml"
+        cfg_path.write_text(
+            f'[security]\nallowed_dirs = ["{ws.as_posix()}"]\n',
+            encoding="utf-8",
+        )
+        monkeypatch.delenv("OPENJARVIS_WORKSPACE", raising=False)
+        monkeypatch.setenv("OPENJARVIS_CONFIG", str(cfg_path))
+        load_config.cache_clear()
+
+        app = FastAPI()
+        include_all_routes(app)
+        app.include_router(create_connectors_router())
+        app.state.memory_backend = object()  # ensure backend exists
+        client = TestClient(app)
+
+        resp = client.post("/v1/memory/index", json={"path": str(out_doc)})
+        assert resp.status_code == 403
+        assert "allowed" in resp.json()["detail"].lower()
+
+        conn_resp = client.post(
+            "/v1/connectors/obsidian/connect", json={"path": str(outside)}
+        )
+        assert conn_resp.status_code == 403
+        assert "allowed" in conn_resp.json()["detail"].lower()
+
+    def test_cli_connect_research_and_memory_index_enforce_allowed_dirs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        from click.testing import CliRunner
+
+        from openjarvis.cli import cli
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        out_doc = outside / "doc.txt"
+        out_doc.write_text("private", encoding="utf-8")
+
+        cfg_path = tmp_path / "config.toml"
+        cfg_path.write_text(
+            f'[security]\nallowed_dirs = ["{ws.as_posix()}"]\n',
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path / "ojhome"))
+        monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(ws))
+        monkeypatch.setenv("OPENJARVIS_CONFIG", str(cfg_path))
+        load_config.cache_clear()
+
+        runner = CliRunner()
+
+        # jarvis memory index <outside> refused
+        mem_res = runner.invoke(cli, ["memory", "index", str(out_doc)])
+        assert mem_res.exit_code != 0
+        assert "outside allowed directories" in " ".join(mem_res.output.split()).lower()
+
+        # jarvis connect obsidian --path <outside> refused without connecting
+        mock_cls = MagicMock()
+        mock_cls.auth_type = "filesystem"
+        with pytest.MonkeyPatch.context() as mp:
+            from openjarvis.core.registry import ConnectorRegistry
+
+            mp.setattr(
+                ConnectorRegistry,
+                "contains",
+                classmethod(lambda _cls, s: s == "obsidian"),
+            )
+            mp.setattr(
+                ConnectorRegistry,
+                "get",
+                classmethod(lambda _cls, s: mock_cls),
+            )
+            conn_res = runner.invoke(
+                cli, ["connect", "--path", str(outside), "obsidian"]
+            )
+            assert (
+                "outside allowed directories"
+                in " ".join(conn_res.output.split()).lower()
+            )
+            mock_cls.assert_not_called()
+
+        # jarvis deep-research-setup --obsidian-vault <outside> refused
+        dr_res = runner.invoke(
+            cli, ["deep-research-setup", "--obsidian-vault", str(outside)]
+        )
+        assert dr_res.exit_code != 0
+        assert "outside allowed directories" in " ".join(dr_res.output.split()).lower()
+
+    def test_file_tool_kwargs_wires_all_guarded_tools(self, tmp_path: Path) -> None:
+        from openjarvis.core.config import JarvisConfig
+
+        cfg = JarvisConfig()
+        cfg.security.allowed_dirs = [str(tmp_path)]
+        for tool_name in (
+            "file_read",
+            "file_write",
+            "memory_index",
+            "pdf_extract",
+            "git_status",
+            "git_diff",
+            "git_log",
+            "git_commit",
+            "audio_transcribe",
+            "apply_patch",
+            "db_query",
+            "browser_screenshot",
+        ):
+            kwargs = file_tool_kwargs(tool_name, cfg)
+            assert kwargs.get("allowed_dirs") == [str(tmp_path)], tool_name

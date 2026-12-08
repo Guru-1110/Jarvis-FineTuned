@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import sqlite3
 
+import pytest
+
 from openjarvis.tools.db_query import DatabaseQueryTool
+
+
+@pytest.fixture(autouse=True)
+def _workspace_tmp(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(tmp_path))
 
 
 class TestDatabaseQueryTool:

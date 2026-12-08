@@ -78,9 +78,10 @@ def test_connector_not_found(app):
     assert resp.status_code == 404
 
 
-def test_connect_obsidian(app, tmp_path):
+def test_connect_obsidian(app, tmp_path, monkeypatch):
     """POST /v1/connectors/obsidian/connect with a valid path marks it connected."""
     # Create a minimal vault directory so is_connected() returns True.
+    monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(tmp_path))
     vault = tmp_path / "vault"
     vault.mkdir()
 
@@ -510,13 +511,14 @@ def test_sync_status(app):
     assert data["connector_id"] == "obsidian"
 
 
-def test_trigger_sync(app, tmp_path: Path) -> None:
+def test_trigger_sync(app, tmp_path: Path, monkeypatch) -> None:
     """POST /v1/connectors/obsidian/sync triggers an incremental sync.
 
     The endpoint is intentionally fire-and-forget — it starts the sync in
     a background thread and returns immediately with ``status=started``.
     Sync progress is observable via the separate ``GET .../sync`` endpoint.
     """
+    monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(tmp_path))
     vault = tmp_path / "vault"
     vault.mkdir()
     (vault / "note.md").write_text("# Test note\n\nContent here.")

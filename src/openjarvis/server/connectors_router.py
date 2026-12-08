@@ -524,6 +524,16 @@ def create_connectors_router():
             if auth_type == "filesystem":
                 # Filesystem connectors accept a vault / directory path.
                 if req.path:
+                    from openjarvis.security.path_guard import check_path_allowed
+                    from openjarvis.tools._paths import resolve_path_policy
+
+                    allowed_dirs, allow_unrestricted = resolve_path_policy(None, None)
+                    if err := check_path_allowed(
+                        req.path,
+                        allowed_dirs,
+                        allow_unrestricted=allow_unrestricted,
+                    ):
+                        raise HTTPException(status_code=403, detail=err)
                     instance._vault_path = req.path
                     from pathlib import Path
 
@@ -624,6 +634,8 @@ def create_connectors_router():
                 if req.password and hasattr(instance, "_password"):
                     instance._password = req.password
 
+        except HTTPException:
+            raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 

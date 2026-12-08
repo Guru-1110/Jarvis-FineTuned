@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, List
+from typing import Any, List, Optional
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
+from openjarvis.tools._paths import guard_tool_path, init_path_policy
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 _DEFAULT_MAX_CHARS = 50_000
@@ -52,6 +53,15 @@ class PDFExtractTool(BaseTool):
     """Extract text content from PDF files using pdfplumber."""
 
     tool_id = "pdf_extract"
+
+    def __init__(
+        self,
+        allowed_dirs: Optional[List[str]] = None,
+        allow_unrestricted_paths: Optional[bool] = None,
+    ) -> None:
+        self._allowed_dirs, self._allow_unrestricted = init_path_policy(
+            allowed_dirs, allow_unrestricted_paths
+        )
 
     @property
     def spec(self) -> ToolSpec:
@@ -123,6 +133,14 @@ class PDFExtractTool(BaseTool):
                 content=f"File not found: {file_path}",
                 success=False,
             )
+
+        if denied := guard_tool_path(
+            "pdf_extract",
+            path,
+            self._allowed_dirs,
+            allow_unrestricted=self._allow_unrestricted,
+        ):
+            return denied
 
         try:
             import pdfplumber

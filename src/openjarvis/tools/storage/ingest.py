@@ -6,7 +6,7 @@ import zipfile
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 from xml.etree import ElementTree
 
 from openjarvis.tools.storage.chunking import Chunk, ChunkConfig, chunk_text
@@ -228,6 +228,8 @@ def ingest_path(
     path: Path,
     *,
     config: Optional[ChunkConfig] = None,
+    allowed_dirs: Optional[Sequence[Path | str]] = None,
+    allow_unrestricted_paths: bool = False,
 ) -> List[Chunk]:
     """Ingest a file or directory into chunks.
 
@@ -235,10 +237,23 @@ def ingest_path(
     If *path* is a directory, recursively walks it (skipping hidden and
     common non-content directories) and chunks each file.
     """
+    from openjarvis.security.file_policy import is_sensitive_file
+    from openjarvis.security.path_guard import check_path_allowed, is_path_within
+
+    if allowed_dirs is not None:
+        if err := check_path_allowed(
+            path,
+            allowed_dirs,
+            allow_unrestricted=allow_unrestricted_paths,
+        ):
+            raise PermissionError(err)
+
     if not path.exists():
         raise FileNotFoundError(f"Path not found: {path}")
 
     if path.is_file():
+        if is_sensitive_file(path):
+            raise PermissionError(f"Access denied: {path} is a sensitive file.")
         text, _meta = read_document(path)
         return chunk_text(text, source=str(path), config=config)
 
@@ -247,6 +262,16 @@ def ingest_path(
     for child in sorted(path.rglob("*")):
         # Skip directories themselves — rglob yields files too
         if child.is_dir():
+            continue
+
+        # Never follow symlinks/junctions escaping the indexed root or allowed_dirs.
+        if not is_path_within(child, [path], allow_unrestricted=False):
+            continue
+        if allowed_dirs is not None and not is_path_within(
+            child,
+            allowed_dirs,
+            allow_unrestricted=allow_unrestricted_paths,
+        ):
             continue
 
         # Check if any parent directory should be skipped
@@ -264,8 +289,6 @@ def ingest_path(
             continue
 
         # Skip sensitive files (secrets, credentials, keys)
-        from openjarvis.security.file_policy import is_sensitive_file
-
         if is_sensitive_file(child):
             continue
 

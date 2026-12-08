@@ -6,7 +6,14 @@ import builtins
 import sys
 from unittest.mock import MagicMock
 
+import pytest
+
 from openjarvis.tools.pdf_tool import PDFExtractTool, _parse_pages
+
+
+@pytest.fixture(autouse=True)
+def _workspace_tmp(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(tmp_path))
 
 
 class TestPDFExtractTool:

@@ -351,7 +351,9 @@ def _build_tools(
                     name,
                     getattr(config.memory, "default_backend", "?"),
                 )
-            tools.append(tool_cls(backend=backend))
+            from openjarvis.tools._paths import file_tool_kwargs
+
+            tools.append(tool_cls(backend=backend, **file_tool_kwargs(name, config)))
         elif name in _CHANNEL_TOOLS:
             if channel is None:
                 logger.warning(
@@ -363,12 +365,10 @@ def _build_tools(
             tools.append(tool_cls(channel=channel))
         elif name == "llm":
             tools.append(tool_cls(engine=engine, model=model_name))
-        elif name in {"file_read", "file_write"}:
+        else:
             from openjarvis.tools._paths import file_tool_kwargs
 
             tools.append(tool_cls(**file_tool_kwargs(name, config)))
-        else:
-            tools.append(tool_cls())
     return tools
 
 

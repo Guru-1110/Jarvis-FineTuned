@@ -515,10 +515,11 @@ class TestSDKAskFlow:
 class TestSDKMemoryHandle:
     """SDK memory handle with SQLite backend."""
 
-    def test_index_and_search(self, tmp_path):
+    def test_index_and_search(self, tmp_path, monkeypatch):
         from openjarvis.core.config import JarvisConfig
         from openjarvis.sdk import MemoryHandle
 
+        monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(tmp_path))
         cfg = JarvisConfig()
         handle = MemoryHandle(cfg)
 

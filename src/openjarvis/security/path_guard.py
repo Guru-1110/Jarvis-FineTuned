@@ -4,10 +4,27 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _PERSONAL_SUBFOLDERS = ("Desktop", "Documents", "Downloads")
+
+PATH_GUARDED_TOOLS: frozenset[str] = frozenset(
+    {
+        "file_read",
+        "file_write",
+        "memory_index",
+        "pdf_extract",
+        "git_status",
+        "git_diff",
+        "git_log",
+        "git_commit",
+        "audio_transcribe",
+        "apply_patch",
+        "db_query",
+        "browser_screenshot",
+    }
+)
 
 
 def normalize_path(path: Path | str) -> Path:
@@ -114,3 +131,70 @@ def ensure_safe_startup_cwd(
         "or explicitly override with '--allow-personal-cwd' / "
         "'OPENJARVIS_ALLOW_PERSONAL_CWD=1'."
     )
+
+
+def _resolve_candidate(
+    path: Path | str,
+    *,
+    base_dir: Optional[Path | str] = None,
+) -> Path:
+    """Resolve *path* (expanding ``~``, joining *base_dir* when relative)."""
+    expanded = Path(os.path.expanduser(os.fspath(path)))
+    if not expanded.is_absolute() and base_dir is not None:
+        base = Path(os.path.expanduser(os.fspath(base_dir)))
+        expanded = base / expanded
+    return normalize_path(expanded)
+
+
+def is_path_within(
+    path: Path | str,
+    allowed_dirs: Sequence[Path | str],
+    *,
+    allow_unrestricted: bool = False,
+    base_dir: Optional[Path | str] = None,
+) -> bool:
+    """Return True if *path* stays within at least one directory in *allowed_dirs*.
+
+    Resolves symlinks, Windows NTFS junctions, and ``..`` segments, and
+    normalises case on Windows. An empty *allowed_dirs* denies all paths unless
+    *allow_unrestricted* is explicitly ``True``.
+    """
+    if allow_unrestricted:
+        return True
+    if not allowed_dirs:
+        return False
+    try:
+        resolved = _resolve_candidate(path, base_dir=base_dir)
+    except OSError:
+        return False
+    for root_raw in allowed_dirs:
+        try:
+            root = normalize_path(root_raw)
+        except OSError:
+            continue
+        if resolved == root or resolved.is_relative_to(root):
+            return True
+    return False
+
+
+def check_path_allowed(
+    path: Path | str,
+    allowed_dirs: Sequence[Path | str],
+    *,
+    allow_unrestricted: bool = False,
+    base_dir: Optional[Path | str] = None,
+) -> Optional[str]:
+    """Return an ``Access denied`` error message if *path* is outside *allowed_dirs*."""
+    if is_path_within(
+        path,
+        allowed_dirs,
+        allow_unrestricted=allow_unrestricted,
+        base_dir=base_dir,
+    ):
+        return None
+    if not allowed_dirs and not allow_unrestricted:
+        return (
+            f"Access denied: {path} is outside allowed directories "
+            "(allowed_dirs is empty)."
+        )
+    return f"Access denied: {path} is outside allowed directories."

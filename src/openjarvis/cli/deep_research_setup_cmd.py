@@ -380,14 +380,56 @@ def _launch_chat(store: KnowledgeStore, console: Console) -> None:
     help="Path to an Obsidian vault directory.",
 )
 @click.option("--skip-chat", is_flag=True, help="Ingest only, don't launch chat.")
-def deep_research_setup(obsidian_vault: Optional[str], skip_chat: bool) -> None:
+@click.option(
+    "--allow-outside-workspace",
+    is_flag=True,
+    default=False,
+    help="Explicitly allow ingesting vaults/local DBs outside security.allowed_dirs.",
+)
+def deep_research_setup(
+    obsidian_vault: Optional[str],
+    skip_chat: bool,
+    allow_outside_workspace: bool,
+) -> None:
     """Auto-detect local data sources, ingest, and launch Deep Research chat."""
+    from openjarvis.security.path_guard import check_path_allowed
+    from openjarvis.tools._paths import resolve_path_policy
+
     console = Console()
     console.print("\n[bold]Deep Research Setup[/bold]\n")
 
+    allowed_dirs, allow_unrestricted = resolve_path_policy(
+        None, True if allow_outside_workspace else None
+    )
+    if obsidian_vault:
+        if err := check_path_allowed(
+            obsidian_vault,
+            allowed_dirs,
+            allow_unrestricted=allow_unrestricted,
+        ):
+            console.print(
+                f"[red]{err} Pass --allow-outside-workspace to override.[/red]"
+            )
+            sys.exit(1)
+
     # 1. Detect local sources
     vault_path = Path(obsidian_vault) if obsidian_vault else None
-    local_sources = detect_local_sources(obsidian_vault_path=vault_path)
+    detected_local = detect_local_sources(obsidian_vault_path=vault_path)
+    local_sources: List[Dict[str, Any]] = []
+    for src in detected_local:
+        src_path = src["config"].get("db_path") or src["config"].get("vault_path")
+        if src_path:
+            if err := check_path_allowed(
+                src_path,
+                allowed_dirs,
+                allow_unrestricted=allow_unrestricted,
+            ):
+                console.print(
+                    f"[yellow]Skipping {src['display_name']} ({src_path}): "
+                    f"{err} Pass --allow-outside-workspace to include.[/yellow]"
+                )
+                continue
+        local_sources.append(src)
 
     # 2. Detect already-connected token sources
     token_sources = detect_token_sources()

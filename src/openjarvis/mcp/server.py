@@ -198,9 +198,11 @@ class MCPServer:
         except ImportError:
             pass
 
+        from openjarvis.security.path_guard import PATH_GUARDED_TOOLS
+
         for cls in _tool_classes:
             try:
-                if getattr(cls, "tool_id", None) in {"file_read", "file_write"}:
+                if getattr(cls, "tool_id", None) in PATH_GUARDED_TOOLS:
                     kwargs: dict[str, Any] = {"allowed_dirs": allowed_dirs}
                     if allow_unrestricted_paths:
                         kwargs["allow_unrestricted_paths"] = True
@@ -227,7 +229,7 @@ class MCPServer:
                                     else {}
                                 ),
                             }
-                            if key in {"file_read", "file_write"}
+                            if key in PATH_GUARDED_TOOLS
                             else {}
                         )
                         tool = ToolRegistry.create(key, **kwargs)

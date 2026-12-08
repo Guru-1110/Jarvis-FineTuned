@@ -81,6 +81,7 @@ def test_delayed_sync_finishes_before_database_paths_are_restored(
 
         teardown_thread = threading.Thread(target=teardown)
         try:
+            monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(tmp_path))
             vault = tmp_path / "vault"
             vault.mkdir()
             (vault / "fixture.md").write_text("Fixture content must stay isolated.")

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, List, Optional, Sequence
+from typing import TYPE_CHECKING, Any, List, Optional, Sequence
+
+if TYPE_CHECKING:
+    from openjarvis.core.types import ToolResult
 
 
 def validate_allowed_dirs(allowed_dirs: object) -> List[str]:
@@ -27,8 +30,10 @@ def validate_allow_unrestricted_paths(value: object) -> bool:
 
 
 def file_tool_kwargs(name: str, config: Any = None) -> dict[str, Any]:
-    """Bind native file tools to the caller's config when one was supplied."""
-    if name not in {"file_read", "file_write"} or config is None:
+    """Bind path-guarded native tools to the caller's config when one was supplied."""
+    from openjarvis.security.path_guard import PATH_GUARDED_TOOLS
+
+    if name not in PATH_GUARDED_TOOLS or config is None:
         return {}
     kwargs: dict[str, Any] = {
         "allowed_dirs": validate_allowed_dirs(config.security.allowed_dirs),
@@ -39,6 +44,38 @@ def file_tool_kwargs(name: str, config: Any = None) -> dict[str, Any]:
     if unrestricted:
         kwargs["allow_unrestricted_paths"] = True
     return kwargs
+
+
+def init_path_policy(
+    allowed_dirs: Optional[List[str]] = None,
+    allow_unrestricted_paths: Optional[bool] = None,
+) -> tuple[List[Path], bool]:
+    """Return ``(resolved_allowed_dirs, allow_unrestricted)`` for a tool constructor."""
+    dirs, unrestricted = resolve_path_policy(allowed_dirs, allow_unrestricted_paths)
+    return [Path(d).expanduser().resolve() for d in dirs], unrestricted
+
+
+def guard_tool_path(
+    tool_name: str,
+    path: Path | str,
+    allowed_dirs: Sequence[Path | str],
+    *,
+    allow_unrestricted: bool = False,
+    base_dir: Optional[Path | str] = None,
+) -> Optional["ToolResult"]:
+    """Return a denied ``ToolResult`` if *path* is outside *allowed_dirs*."""
+    from openjarvis.core.types import ToolResult
+    from openjarvis.security.path_guard import check_path_allowed
+
+    err = check_path_allowed(
+        path,
+        allowed_dirs,
+        allow_unrestricted=allow_unrestricted,
+        base_dir=base_dir,
+    )
+    if err is None:
+        return None
+    return ToolResult(tool_name=tool_name, content=err, success=False)
 
 
 def resolve_path_policy(

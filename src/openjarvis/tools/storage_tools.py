@@ -7,10 +7,11 @@ These tools wrap the ``MemoryBackend`` ABC so that memory operations
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import Any, List, Optional
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
+from openjarvis.tools._paths import guard_tool_path, init_path_policy
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 from openjarvis.tools.storage._stubs import MemoryBackend
 
@@ -266,8 +267,16 @@ class MemoryIndexTool(BaseTool):
 
     tool_id = "memory_index"
 
-    def __init__(self, backend: MemoryBackend | None = None) -> None:
+    def __init__(
+        self,
+        backend: MemoryBackend | None = None,
+        allowed_dirs: Optional[List[str]] = None,
+        allow_unrestricted_paths: Optional[bool] = None,
+    ) -> None:
         self._backend = backend
+        self._allowed_dirs, self._allow_unrestricted = init_path_policy(
+            allowed_dirs, allow_unrestricted_paths
+        )
 
     @property
     def spec(self) -> ToolSpec:
@@ -295,6 +304,7 @@ class MemoryIndexTool(BaseTool):
                 "required": ["path"],
             },
             category="storage",
+            required_capabilities=["memory:write", "file:read"],
         )
 
     def execute(self, **params: Any) -> ToolResult:
@@ -325,9 +335,25 @@ class MemoryIndexTool(BaseTool):
                 content=f"Path does not exist: {path}",
                 success=False,
             )
-        try:
-            from pathlib import Path
+        from pathlib import Path
 
+        from openjarvis.security.file_policy import is_sensitive_file
+
+        target = Path(path)
+        if target.is_file() and is_sensitive_file(target):
+            return ToolResult(
+                tool_name="memory_index",
+                content=f"Access denied: {path} is a sensitive file.",
+                success=False,
+            )
+        if denied := guard_tool_path(
+            "memory_index",
+            target,
+            self._allowed_dirs,
+            allow_unrestricted=self._allow_unrestricted,
+        ):
+            return denied
+        try:
             from openjarvis.tools.storage.chunking import ChunkConfig
             from openjarvis.tools.storage.ingest import ingest_path
 
@@ -337,7 +363,12 @@ class MemoryIndexTool(BaseTool):
                 chunk_size=chunk_size,
                 chunk_overlap=chunk_overlap,
             )
-            chunks = ingest_path(Path(path), config=chunk_cfg)
+            chunks = ingest_path(
+                target,
+                config=chunk_cfg,
+                allowed_dirs=self._allowed_dirs,
+                allow_unrestricted_paths=self._allow_unrestricted,
+            )
             stored = 0
             for chunk in chunks:
                 self._backend.store(chunk.content, source=chunk.source)
