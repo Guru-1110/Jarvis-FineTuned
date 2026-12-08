@@ -51,15 +51,37 @@ def _should_skip_update_check(ctx: click.Context, argv: list[str]) -> bool:
         "(overrides JARVIS_SKIP_MODEL_PICK)."
     ),
 )
+@click.option(
+    "--allow-personal-cwd",
+    is_flag=True,
+    default=False,
+    help=(
+        "Allow running from a user profile or personal root directory "
+        "(Desktop, Documents, Downloads, OneDrive)."
+    ),
+)
 @click.pass_context
-def cli(ctx: click.Context, verbose: bool, quiet: bool, pick_model_bare: bool) -> None:
+def cli(
+    ctx: click.Context,
+    verbose: bool,
+    quiet: bool,
+    pick_model_bare: bool,
+    allow_personal_cwd: bool,
+) -> None:
     """Top-level CLI group."""
+    if not ctx.resilient_parsing:
+        from openjarvis.security.path_guard import ensure_safe_startup_cwd
+
+        if cwd_err := ensure_safe_startup_cwd(allow_override=allow_personal_cwd):
+            raise click.ClickException(cwd_err)
+
     from openjarvis.cli.log_config import setup_logging
 
     ctx.ensure_object(dict)
     ctx.obj["verbose"] = verbose
     ctx.obj["quiet"] = quiet
     ctx.obj["pick_model_bare"] = pick_model_bare
+    ctx.obj["allow_personal_cwd"] = allow_personal_cwd
     setup_logging(verbose=verbose, quiet=quiet)
 
     # Check for updates on interactive commands. The banner is noise in

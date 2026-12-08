@@ -118,3 +118,93 @@ class TestFix1SafeWorkspaceDefaults:
     def test_non_bool_allow_unrestricted_paths_rejected(self) -> None:
         with pytest.raises(ValueError, match="allow_unrestricted_paths"):
             FileReadTool(allowed_dirs=[], allow_unrestricted_paths="yes")  # type: ignore[arg-type]
+
+
+class TestFix2ProfileRootStartupGuard:
+    """FIX-2: Refuse startup from user profile or broad personal root directories."""
+
+    @pytest.mark.parametrize(
+        "folder",
+        ["", "Desktop", "Documents", "Downloads", "OneDrive", "OneDrive - Work"],
+    )
+    def test_refuses_personal_root_cwd_and_names_safe_workspace(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        folder: str,
+    ) -> None:
+        from click.testing import CliRunner
+
+        from openjarvis.cli import cli
+
+        fake_home = tmp_path / "fake_home"
+        fake_home.mkdir()
+        target_cwd = fake_home / folder if folder else fake_home
+        target_cwd.mkdir(exist_ok=True)
+        safe_ws = tmp_path / "safe_ws"
+        safe_ws.mkdir()
+
+        monkeypatch.setenv("HOME", str(fake_home))
+        monkeypatch.setenv("USERPROFILE", str(fake_home))
+        monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(safe_ws))
+        monkeypatch.delenv("OPENJARVIS_ALLOW_PERSONAL_CWD", raising=False)
+        monkeypatch.chdir(target_cwd)
+
+        result = CliRunner().invoke(cli, ["config", "path"])
+        assert result.exit_code != 0
+        assert (
+            str(safe_ws.resolve()) in result.output
+            or "workspace" in result.output.lower()
+        )
+        assert "allow-personal-cwd" in result.output
+
+    def test_refuses_onedrive_env_root_cwd(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from click.testing import CliRunner
+
+        from openjarvis.cli import cli
+
+        onedrive = tmp_path / "CloudSync"
+        onedrive.mkdir()
+        safe_ws = tmp_path / "safe_ws"
+        safe_ws.mkdir()
+
+        monkeypatch.setenv("OneDrive", str(onedrive))
+        monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(safe_ws))
+        monkeypatch.delenv("OPENJARVIS_ALLOW_PERSONAL_CWD", raising=False)
+        monkeypatch.chdir(onedrive)
+
+        result = CliRunner().invoke(cli, ["config", "path"])
+        assert result.exit_code != 0
+        assert str(safe_ws.resolve()) in result.output
+
+    def test_allows_subdirectory_under_downloads_and_explicit_overrides(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from click.testing import CliRunner
+
+        from openjarvis.cli import cli
+
+        fake_home = tmp_path / "fake_home"
+        downloads = fake_home / "Downloads"
+        repo_subdir = downloads / "MyProject"
+        repo_subdir.mkdir(parents=True)
+
+        monkeypatch.setenv("HOME", str(fake_home))
+        monkeypatch.setenv("USERPROFILE", str(fake_home))
+        monkeypatch.delenv("OPENJARVIS_ALLOW_PERSONAL_CWD", raising=False)
+
+        # Subdirectory under Downloads is allowed without override.
+        monkeypatch.chdir(repo_subdir)
+        sub_res = CliRunner().invoke(cli, ["config", "path"])
+        assert sub_res.exit_code == 0, sub_res.output
+
+        # Profile root succeeds only with explicit CLI flag or env override.
+        monkeypatch.chdir(fake_home)
+        flag_res = CliRunner().invoke(cli, ["--allow-personal-cwd", "config", "path"])
+        assert flag_res.exit_code == 0, flag_res.output
+
+        monkeypatch.setenv("OPENJARVIS_ALLOW_PERSONAL_CWD", "1")
+        env_res = CliRunner().invoke(cli, ["config", "path"])
+        assert env_res.exit_code == 0, env_res.output

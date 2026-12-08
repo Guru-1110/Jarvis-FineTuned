@@ -1,0 +1,116 @@
+"""Shared filesystem boundary and safe-startup path guards."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Optional
+
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+_PERSONAL_SUBFOLDERS = ("Desktop", "Documents", "Downloads")
+
+
+def normalize_path(path: Path | str) -> Path:
+    """Expand ``~``, resolve symlinks/junctions and ``..``, and normalise case."""
+    expanded = os.path.expanduser(os.fspath(path))
+    resolved = Path(expanded).resolve()
+    return Path(os.path.normcase(os.path.abspath(str(resolved))))
+
+
+def _home_candidates() -> list[Path]:
+    """Return resolved candidate user home directories without listing them."""
+    candidates: list[Path] = []
+    try:
+        candidates.append(Path.home())
+    except RuntimeError:
+        pass
+    for env_key in ("HOME", "USERPROFILE"):
+        raw = os.environ.get(env_key, "").strip()
+        if raw:
+            candidates.append(Path(raw))
+
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        norm = normalize_path(candidate)
+        key = str(norm)
+        if key not in seen:
+            seen.add(key)
+            unique.append(norm)
+    return unique
+
+
+def detect_personal_root(
+    cwd: Optional[Path | str] = None,
+) -> tuple[str, Path] | None:
+    """Return ``(label, resolved_path)`` if *cwd* is a profile or personal root folder.
+
+    Matches exact personal roots (user home, Desktop, Documents, Downloads,
+    and OneDrive roots) while permitting nested subdirectories such as a
+    project checkout inside ``~/Downloads/OpenJarvis``.
+    """
+    target = normalize_path(cwd if cwd is not None else Path.cwd())
+    target_key = str(target)
+
+    for od_var in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        raw = os.environ.get(od_var, "").strip()
+        if raw and target_key == str(normalize_path(raw)):
+            return (f"{od_var} root directory", Path(raw).expanduser().resolve())
+
+    for home in _home_candidates():
+        if target_key == str(home):
+            return ("user home directory", target)
+        for sub in _PERSONAL_SUBFOLDERS:
+            if target_key == str(normalize_path(home / sub)):
+                return (f"personal {sub} folder", target)
+        if target_key == str(normalize_path(home / "OneDrive")):
+            return ("OneDrive root directory", target)
+        if str(target.parent) == str(home) and target.name.lower().startswith(
+            "onedrive"
+        ):
+            return ("OneDrive root directory", target)
+
+    return None
+
+
+def _safe_workspace_hint() -> str:
+    """Return a human-readable workspace path suggestion without side effects."""
+    raw_ws = os.environ.get("OPENJARVIS_WORKSPACE", "").strip()
+    if raw_ws:
+        first = raw_ws.split(os.pathsep)[0].strip()
+        if first:
+            return str(Path(first).expanduser().resolve())
+    try:
+        from openjarvis.core.paths import get_workspace_dir
+
+        return str(get_workspace_dir())
+    except Exception:
+        return "<OPENJARVIS_HOME>/workspace"
+
+
+def is_personal_cwd_override_enabled() -> bool:
+    """Return True if ``OPENJARVIS_ALLOW_PERSONAL_CWD`` permits a personal cwd."""
+    raw = os.environ.get("OPENJARVIS_ALLOW_PERSONAL_CWD", "").strip().lower()
+    return raw in _TRUTHY
+
+
+def ensure_safe_startup_cwd(
+    *,
+    cwd: Optional[Path | str] = None,
+    allow_override: bool = False,
+) -> Optional[str]:
+    """Return an error message if *cwd* is an unsafe personal root, else ``None``."""
+    if allow_override or is_personal_cwd_override_enabled():
+        return None
+    match = detect_personal_root(cwd)
+    if match is None:
+        return None
+    label, resolved = match
+    safe_ws = _safe_workspace_hint()
+    return (
+        f"Refusing to start from {label} ({resolved}). "
+        f"Switch to a dedicated workspace directory such as '{safe_ws}' "
+        "(configured via OPENJARVIS_WORKSPACE or OPENJARVIS_HOME/workspace), "
+        "or explicitly override with '--allow-personal-cwd' / "
+        "'OPENJARVIS_ALLOW_PERSONAL_CWD=1'."
+    )
