@@ -14,12 +14,65 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import TYPE_CHECKING
+from pathlib import Path
+
+import click
 
 from openjarvis.core import config as _cfg
 
-if TYPE_CHECKING:
-    import click
+
+def confirm_state_location(
+    config_dir: Path,
+    config_path: Path,
+    *,
+    confirm_default_home: bool = False,
+) -> None:
+    """Announce where state will live and confirm unconfigured default-home creation.
+
+    When ``OPENJARVIS_HOME`` and ``XDG_DATA_HOME`` are unset and no existing
+    state/config is present, refuses to silently create ``~/.openjarvis`` unless
+    confirmed interactively or enabled via ``--confirm-default-home`` /
+    ``OPENJARVIS_ACCEPT_DEFAULT_HOME=1``.
+    """
+    explicit_home = bool(
+        os.environ.get("OPENJARVIS_HOME", "").strip()
+        or os.environ.get("XDG_DATA_HOME", "").strip()
+    )
+    click.echo(f"State directory: {config_dir}")
+    click.echo(f"Config file    : {config_path}")
+    if not explicit_home:
+        click.echo(
+            "To store OpenJarvis state elsewhere, set OPENJARVIS_HOME=<directory> "
+            "(and OPENJARVIS_WORKSPACE=<workspace>)."
+        )
+
+    has_existing_state = config_path.exists()
+    if not has_existing_state and config_dir.exists():
+        try:
+            has_existing_state = any(config_dir.iterdir())
+        except OSError:
+            has_existing_state = False
+
+    if explicit_home or has_existing_state:
+        return
+
+    env_accept = os.environ.get("OPENJARVIS_ACCEPT_DEFAULT_HOME", "").strip().lower()
+    if confirm_default_home or env_accept in {"1", "true", "yes", "on"}:
+        return
+
+    try:
+        confirmed = click.confirm(
+            f"Create OpenJarvis state directory at {config_dir}?",
+            default=False,
+        )
+    except click.Abort:
+        confirmed = False
+    if not confirmed:
+        raise click.ClickException(
+            f"Refused to create state directory at {config_dir} without "
+            "confirmation. Set OPENJARVIS_HOME=<directory>, confirm at the prompt, "
+            "pass --confirm-default-home, or set OPENJARVIS_ACCEPT_DEFAULT_HOME=1."
+        )
 
 
 def check_and_route(ctx: click.Context) -> None:

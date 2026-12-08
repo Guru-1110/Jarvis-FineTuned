@@ -582,3 +582,157 @@ class TestFix4ShellExecPathGuard:
         assert (
             ShellExecTool(allowed_dirs=[]).execute(command="echo hi").success is False
         )
+
+
+class TestFix5ExplicitHomeCreation:
+    """FIX-5: Do not silently create ~/.openjarvis or auto-index on first run."""
+
+    @staticmethod
+    def _setup_unset_home_env(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> tuple[Path, Path]:
+        fake_home = tmp_path / "profile"
+        safe_cwd = tmp_path / "work"
+        fake_home.mkdir(parents=True, exist_ok=True)
+        safe_cwd.mkdir(parents=True, exist_ok=True)
+        expected_dir = fake_home / ".openjarvis"
+        expected_cfg = expected_dir / "config.toml"
+
+        monkeypatch.setenv("HOME", str(fake_home))
+        monkeypatch.setenv("USERPROFILE", str(fake_home))
+        monkeypatch.delenv("OPENJARVIS_HOME", raising=False)
+        monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+        monkeypatch.delenv("OPENJARVIS_CONFIG", raising=False)
+        monkeypatch.delenv("OPENJARVIS_ACCEPT_DEFAULT_HOME", raising=False)
+        monkeypatch.chdir(safe_cwd)
+
+        from openjarvis.cli import init_cmd, quickstart_cmd
+        from openjarvis.core import config as core_cfg
+
+        monkeypatch.setattr(core_cfg, "DEFAULT_CONFIG_DIR", expected_dir)
+        monkeypatch.setattr(core_cfg, "DEFAULT_CONFIG_PATH", expected_cfg)
+        monkeypatch.setattr(init_cmd, "DEFAULT_CONFIG_DIR", expected_dir)
+        monkeypatch.setattr(init_cmd, "DEFAULT_CONFIG_PATH", expected_cfg)
+        monkeypatch.setattr(quickstart_cmd, "DEFAULT_CONFIG_DIR", expected_dir)
+        monkeypatch.setattr(quickstart_cmd, "DEFAULT_CONFIG_PATH", expected_cfg)
+        load_config.cache_clear()
+        return expected_dir, expected_cfg
+
+    def test_load_config_does_not_silently_create_default_home(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        expected_dir, _ = self._setup_unset_home_env(tmp_path, monkeypatch)
+        cfg = load_config()
+        assert cfg.security.allowed_dirs != ["."]
+        assert not expected_dir.exists()
+
+    def test_first_run_without_openjarvis_home_refuses_silent_creation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from click.testing import CliRunner
+
+        from openjarvis.cli import cli
+
+        expected_dir, expected_cfg = self._setup_unset_home_env(tmp_path, monkeypatch)
+        runner = CliRunner()
+
+        # Non-interactive `jarvis init` without confirmation/flag refuses & prints hint
+        res_init = runner.invoke(
+            cli, ["init", "--engine", "ollama", "--no-download", "--no-scan"]
+        )
+        assert res_init.exit_code != 0
+        assert not expected_dir.exists()
+        assert "OPENJARVIS_HOME" in res_init.output
+        assert str(expected_dir) in res_init.output
+
+        # Bare `jarvis` without config or confirmation also refuses without creating
+        res_bare = runner.invoke(cli, [])
+        assert res_bare.exit_code != 0
+        assert not expected_dir.exists()
+        assert not expected_cfg.exists()
+        assert "OPENJARVIS_HOME" in res_bare.output
+
+        # Explicit "n" interactive answer refuses cleanly
+        res_no = runner.invoke(
+            cli,
+            ["init", "--engine", "ollama", "--no-download", "--no-scan"],
+            input="n\n",
+        )
+        assert res_no.exit_code != 0
+        assert not expected_dir.exists()
+
+    def test_first_run_allows_with_confirmation_flag_or_env_and_never_auto_indexes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        from click.testing import CliRunner
+
+        from openjarvis.cli import cli
+
+        expected_dir, expected_cfg = self._setup_unset_home_env(tmp_path, monkeypatch)
+        ingest_spy = MagicMock()
+        monkeypatch.setattr("openjarvis.tools.storage.ingest.ingest_path", ingest_spy)
+
+        runner = CliRunner()
+
+        # 1. Explicit CLI flag --confirm-default-home succeeds and never auto-indexes
+        res_flag = runner.invoke(
+            cli,
+            [
+                "init",
+                "--engine",
+                "ollama",
+                "--no-download",
+                "--no-scan",
+                "--no-analytics",
+                "--confirm-default-home",
+            ],
+        )
+        assert res_flag.exit_code == 0, res_flag.output
+        assert expected_cfg.exists()
+        assert str(expected_dir) in res_flag.output
+        assert "OPENJARVIS_HOME" in res_flag.output
+        assert not (expected_dir / "knowledge.db").exists()
+        ingest_spy.assert_not_called()
+
+        # 2. Interactive confirmation "y" on fresh directory succeeds
+        fresh_dir, fresh_cfg = self._setup_unset_home_env(
+            tmp_path / "interactive", monkeypatch
+        )
+        res_yes = runner.invoke(
+            cli,
+            [
+                "init",
+                "--engine",
+                "ollama",
+                "--no-download",
+                "--no-scan",
+                "--no-analytics",
+            ],
+            input="y\n",
+        )
+        assert res_yes.exit_code == 0, res_yes.output
+        assert fresh_cfg.exists()
+        assert not (fresh_dir / "knowledge.db").exists()
+        ingest_spy.assert_not_called()
+
+        # 3. OPENJARVIS_ACCEPT_DEFAULT_HOME=1 succeeds cleanly
+        env_dir, env_cfg = self._setup_unset_home_env(
+            tmp_path / "envaccept", monkeypatch
+        )
+        monkeypatch.setenv("OPENJARVIS_ACCEPT_DEFAULT_HOME", "1")
+        res_env = runner.invoke(
+            cli,
+            [
+                "init",
+                "--engine",
+                "ollama",
+                "--no-download",
+                "--no-scan",
+                "--no-analytics",
+            ],
+        )
+        assert res_env.exit_code == 0, res_env.output
+        assert env_cfg.exists()
+        ingest_spy.assert_not_called()

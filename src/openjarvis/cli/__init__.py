@@ -60,6 +60,14 @@ def _should_skip_update_check(ctx: click.Context, argv: list[str]) -> bool:
         "(Desktop, Documents, Downloads, OneDrive)."
     ),
 )
+@click.option(
+    "--confirm-default-home",
+    is_flag=True,
+    default=False,
+    help=(
+        "Confirm creating default ~/.openjarvis state when OPENJARVIS_HOME is unset."
+    ),
+)
 @click.pass_context
 def cli(
     ctx: click.Context,
@@ -67,6 +75,7 @@ def cli(
     quiet: bool,
     pick_model_bare: bool,
     allow_personal_cwd: bool,
+    confirm_default_home: bool,
 ) -> None:
     """Top-level CLI group."""
     if not ctx.resilient_parsing:
@@ -82,6 +91,7 @@ def cli(
     ctx.obj["quiet"] = quiet
     ctx.obj["pick_model_bare"] = pick_model_bare
     ctx.obj["allow_personal_cwd"] = allow_personal_cwd
+    ctx.obj["confirm_default_home"] = confirm_default_home
     setup_logging(verbose=verbose, quiet=quiet)
 
     # Check for updates on interactive commands. The banner is noise in
