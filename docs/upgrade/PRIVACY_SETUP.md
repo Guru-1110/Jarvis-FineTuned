@@ -52,7 +52,7 @@ export OPENJARVIS_HOME="/mnt/d/JarvisData"
 export OPENJARVIS_WORKSPACE="/mnt/d/JarvisData/workspace"
 ```
 
-> **Why set `OPENJARVIS_WORKSPACE` too?** When running the HTTP server (`jarvis serve`), `POST /memory/index` restricts indexed paths **only** when `OPENJARVIS_WORKSPACE` (`;` separated on Windows, `:` on POSIX) is set. If `OPENJARVIS_WORKSPACE` is unset, that API endpoint falls back to checking sensitive filenames on single-file requests and does not enforce `[security].allowed_dirs`.
+> **Why set `OPENJARVIS_WORKSPACE` too?** Setting `OPENJARVIS_WORKSPACE` (`;` separated on Windows, `:` on POSIX) explicitly pins the default workspace for all file tools, `shell_exec`, CLI commands, and `POST /v1/memory/index` even without a `config.toml`. When `OPENJARVIS_WORKSPACE` is unset, Jarvis now falls back cleanly to `[security].allowed_dirs` from `config.toml` (or `<OPENJARVIS_HOME>/workspace` when unconfigured).
 
 ---
 
