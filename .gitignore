@@ -38,21 +38,44 @@ now.xml
 .DS_Store
 Thumbs.db
 
-# Secrets
-.env
-.env.*
+# Secrets & credentials
+.env*
 # ...but keep checked-in example/templates (never contain real secrets)
 !.env.example
 !**/.env.example
+credentials/
+credentials.json
+credentials.toml
+credentials.yaml
+credentials.yml
+.credentials*
+.vault_key
+*.secrets
+*.pem
+*.key
+*.p12
+*.pfx
 
 # Project
 *.sqlite
+*.sqlite3
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
 *.jsonl
 *.npz
 *.log
 results/
 logs/
+# Anchored to repo root — DO NOT use unanchored `data/` or `config.toml`;
+# hatchling honors .gitignore when building wheels, and the package tracks
+# files under src/openjarvis/*/data/ and configs/openjarvis/config.toml.
+/data/
+/exports/
+/config.toml
+config.local.toml
+*.local.toml
 # Anchored to repo root — DO NOT use the unanchored form `traces/`.
 # hatchling honors .gitignore when building the wheel; an unanchored
 # `traces/` pattern matches src/openjarvis/traces/ and silently drops
