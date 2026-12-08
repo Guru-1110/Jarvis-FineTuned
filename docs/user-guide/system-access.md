@@ -63,17 +63,17 @@ python -c "from openjarvis.core.config import load_config; print(load_config().t
 | `code_interpreter` | Python in a subprocess, behind a coarse pattern blocklist. |
 
 `file_read` and `file_write` take an `allowed_dirs` argument that limits them to
-a set of directories. When the argument is not passed they use
-`[security] allowed_dirs` from `config.toml`:
+a set of directories. When the argument is not passed they use `[security] allowed_dirs` from `config.toml`,
+which defaults to `$OPENJARVIS_WORKSPACE` (or `<OPENJARVIS_HOME>/workspace`):
 
 ```toml
 [security]
 allowed_dirs = ["/home/user/workspace"]
 ```
 
-When the list is empty (the default) every path is allowed. This restricts only
-these two tools; `shell_exec`, `apply_patch` and `code_interpreter` are not
-affected, so use the container sandbox if you need a real filesystem jail.
+An empty list `allowed_dirs = []` denies all paths. Unrestricted path access requires
+explicitly setting `allow_unrestricted_paths = true` in `[security]`. Use the container
+sandbox if you need a real OS-level filesystem jail.
 Relative file names resolve inside the first allowed directory. Paths using
 `..` or symlinks must still resolve within an allowed directory. Use an array
 of non-empty directory paths; invalid or unreadable configuration prevents the

@@ -19,24 +19,67 @@ def validate_allowed_dirs(allowed_dirs: object) -> List[str]:
     return [os.fspath(directory) for directory in allowed_dirs]
 
 
-def file_tool_kwargs(name: str, config: Any = None) -> dict[str, List[str]]:
+def validate_allow_unrestricted_paths(value: object) -> bool:
+    """Validate the explicit opt-in flag for unrestricted path access."""
+    if not isinstance(value, bool):
+        raise ValueError("security.allow_unrestricted_paths must be a boolean")
+    return value
+
+
+def file_tool_kwargs(name: str, config: Any = None) -> dict[str, Any]:
     """Bind native file tools to the caller's config when one was supplied."""
     if name not in {"file_read", "file_write"} or config is None:
         return {}
-    return {"allowed_dirs": validate_allowed_dirs(config.security.allowed_dirs)}
+    kwargs: dict[str, Any] = {
+        "allowed_dirs": validate_allowed_dirs(config.security.allowed_dirs),
+    }
+    unrestricted = validate_allow_unrestricted_paths(
+        getattr(config.security, "allow_unrestricted_paths", False)
+    )
+    if unrestricted:
+        kwargs["allow_unrestricted_paths"] = True
+    return kwargs
+
+
+def resolve_path_policy(
+    allowed_dirs: Optional[List[str]],
+    allow_unrestricted_paths: Optional[bool] = None,
+) -> tuple[List[str], bool]:
+    """Resolve ``(allowed_dirs, allow_unrestricted_paths)`` without silent widening.
+
+    An explicit empty ``allowed_dirs = []`` denies all paths unless
+    ``allow_unrestricted_paths`` is explicitly ``True``. When both arguments are
+    ``None``, loads ``[security]`` from config. Invalid or unreadable
+    configuration raises rather than relaxing restrictions.
+    """
+    if allow_unrestricted_paths is not None:
+        allow_unrestricted = validate_allow_unrestricted_paths(allow_unrestricted_paths)
+    else:
+        allow_unrestricted = False
+
+    if allowed_dirs is None:
+        if allow_unrestricted_paths is True:
+            return [], True
+        from openjarvis.core.config import load_config
+
+        security = load_config().security
+        allowed_dirs = security.allowed_dirs
+        if allow_unrestricted_paths is None:
+            allow_unrestricted = validate_allow_unrestricted_paths(
+                getattr(security, "allow_unrestricted_paths", False)
+            )
+    return validate_allowed_dirs(allowed_dirs), allow_unrestricted
 
 
 def resolve_allowed_dirs(allowed_dirs: Optional[List[str]]) -> List[str]:
     """Return *allowed_dirs*, or ``[security] allowed_dirs`` from the config.
 
-    An explicit empty list keeps the historical unrestricted behaviour. Invalid
-    or unreadable configuration must never silently remove a restriction.
+    An explicit empty list keeps zero allowed directories (deny-all unless
+    ``allow_unrestricted_paths`` is explicitly enabled). Invalid or unreadable
+    configuration never silently removes a restriction.
     """
-    if allowed_dirs is None:
-        from openjarvis.core.config import load_config
-
-        allowed_dirs = load_config().security.allowed_dirs
-    return validate_allowed_dirs(allowed_dirs)
+    dirs, _ = resolve_path_policy(allowed_dirs, False)
+    return dirs
 
 
 def resolve_workspace_dirs(

@@ -146,3 +146,25 @@ def get_cache_dir() -> Path:
     directory instead of scattering across ``~/.cache``.
     """
     return get_config_dir() / "cache"
+
+
+def get_workspace_dirs() -> list[str]:
+    """Resolve the default allowed workspace directories.
+
+    Priority (highest first):
+
+    1. ``$OPENJARVIS_WORKSPACE`` (single path, or ``os.pathsep``-separated
+       list of directories).
+    2. ``<OPENJARVIS_HOME>/workspace`` (resolved via :func:`get_config_dir`).
+    """
+    raw = os.environ.get("OPENJARVIS_WORKSPACE", "").strip()
+    if raw:
+        entries = [entry.strip() for entry in raw.split(os.pathsep) if entry.strip()]
+        if entries:
+            return [str(Path(entry).expanduser().resolve()) for entry in entries]
+    return [str((get_config_dir() / "workspace").resolve())]
+
+
+def get_workspace_dir() -> Path:
+    """Resolve the primary safe workspace directory."""
+    return Path(get_workspace_dirs()[0])

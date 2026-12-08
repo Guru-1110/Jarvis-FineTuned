@@ -31,6 +31,8 @@ from openjarvis.core.paths import (
     get_config_dir,
     get_config_path,
     get_data_dir,
+    get_workspace_dir,
+    get_workspace_dirs,
 )
 
 if TYPE_CHECKING:
@@ -1456,9 +1458,11 @@ class SecurityConfig:
     local_engine_bypass: bool = False
     local_tool_bypass: bool = False
     profile: str = ""
-    # Directories file_read/file_write may touch; defaults to the current
-    # working directory. Set allowed_dirs = [] for unrestricted access.
-    allowed_dirs: List[str] = field(default_factory=lambda: ["."])
+    # Directories file and path-aware tools may touch; defaults to
+    # $OPENJARVIS_WORKSPACE or <OPENJARVIS_HOME>/workspace.
+    # An empty list [] denies all paths unless allow_unrestricted_paths = true.
+    allowed_dirs: List[str] = field(default_factory=get_workspace_dirs)
+    allow_unrestricted_paths: bool = False
     vault_key_path: str = field(
         default_factory=lambda: str(get_config_dir() / ".vault_key")
     )
@@ -2494,6 +2498,8 @@ secret_scanner = true
 pii_scanner = true
 enforce_tool_confirmation = true
 ssrf_protection = true
+# allowed_dirs = []              # Empty denies all paths; unset defaults to workspace
+# allow_unrestricted_paths = false
 # rate_limit_enabled = false
 # rate_limit_rpm = 60
 # rate_limit_burst = 10
@@ -2539,6 +2545,8 @@ __all__ = [
     "get_config_dir",
     "get_config_path",
     "get_data_dir",
+    "get_workspace_dir",
+    "get_workspace_dirs",
     "EmailChannelConfig",
     "EngineConfig",
     "FeishuChannelConfig",

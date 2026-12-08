@@ -63,6 +63,7 @@ class MCPServer:
         rate_limiter: Optional[Any] = None,
         agent_id: str = _MCP_AGENT_ID,
         allowed_dirs: Optional[List[str]] = None,
+        allow_unrestricted_paths: bool = False,
     ) -> None:
         """Create an MCP server with the same dispatch gates as other agents.
 
@@ -78,7 +79,10 @@ class MCPServer:
         constructor policy.
         """
         if tools is None:
-            tools = self._auto_discover_tools(allowed_dirs=allowed_dirs)
+            tools = self._auto_discover_tools(
+                allowed_dirs=allowed_dirs,
+                allow_unrestricted_paths=allow_unrestricted_paths,
+            )
         self._tools: Dict[str, BaseTool] = {t.spec.name: t for t in tools}
         self._executor = ToolExecutor(
             tools,
@@ -90,7 +94,9 @@ class MCPServer:
 
     @staticmethod
     def _auto_discover_tools(
-        *, allowed_dirs: Optional[List[str]] = None
+        *,
+        allowed_dirs: Optional[List[str]] = None,
+        allow_unrestricted_paths: bool = False,
     ) -> List[BaseTool]:
         """Auto-discover all built-in tools by direct import.
 
@@ -195,7 +201,10 @@ class MCPServer:
         for cls in _tool_classes:
             try:
                 if getattr(cls, "tool_id", None) in {"file_read", "file_write"}:
-                    tools.append(cls(allowed_dirs=allowed_dirs))
+                    kwargs: dict[str, Any] = {"allowed_dirs": allowed_dirs}
+                    if allow_unrestricted_paths:
+                        kwargs["allow_unrestricted_paths"] = True
+                    tools.append(cls(**kwargs))
                 else:
                     tools.append(cls())
             except Exception as exc:
@@ -210,7 +219,14 @@ class MCPServer:
                 if key not in known_names:
                     try:
                         kwargs = (
-                            {"allowed_dirs": allowed_dirs}
+                            {
+                                "allowed_dirs": allowed_dirs,
+                                **(
+                                    {"allow_unrestricted_paths": True}
+                                    if allow_unrestricted_paths
+                                    else {}
+                                ),
+                            }
                             if key in {"file_read", "file_write"}
                             else {}
                         )

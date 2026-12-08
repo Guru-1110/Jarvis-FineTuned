@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, List, Optional
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
-from openjarvis.tools._paths import is_path_outside_workspace, resolve_allowed_dirs
+from openjarvis.tools._paths import is_path_outside_workspace, resolve_path_policy
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 # Maximum file size to read (1 MB)
@@ -23,10 +24,12 @@ class FileReadTool(BaseTool):
     def __init__(
         self,
         allowed_dirs: Optional[List[str]] = None,
+        allow_unrestricted_paths: Optional[bool] = None,
     ) -> None:
-        self._allowed_dirs = [
-            Path(d).expanduser().resolve() for d in resolve_allowed_dirs(allowed_dirs)
-        ]
+        self._explicit_allowed_dirs = allowed_dirs is not None
+        dirs, unrestricted = resolve_path_policy(allowed_dirs, allow_unrestricted_paths)
+        self._allow_unrestricted = unrestricted
+        self._allowed_dirs = [Path(d).expanduser().resolve() for d in dirs]
 
     @property
     def spec(self) -> ToolSpec:
@@ -52,8 +55,10 @@ class FileReadTool(BaseTool):
 
     def _is_path_allowed(self, path: Path) -> bool:
         """Check if path is within allowed directories."""
-        if not self._allowed_dirs:
+        if self._allow_unrestricted:
             return True
+        if not self._allowed_dirs:
+            return False
         resolved = path.resolve()
         return any(
             resolved == d or resolved.is_relative_to(d) for d in self._allowed_dirs
@@ -137,7 +142,21 @@ class FileReadTool(BaseTool):
             lines = text.splitlines(keepends=True)
             text = "".join(lines[:max_lines])
         resolved_path = path.resolve()
-        outside = is_path_outside_workspace(resolved_path)
+        workspace_override: Optional[List[Path]] = None
+        if (
+            self._explicit_allowed_dirs
+            and self._allowed_dirs
+            and not os.environ.get("OPENJARVIS_WORKSPACE", "").strip()
+        ):
+            cwd_resolved = Path.cwd().resolve()
+            if any(
+                cwd_resolved == d or cwd_resolved.is_relative_to(d)
+                for d in self._allowed_dirs
+            ):
+                workspace_override = [cwd_resolved]
+            else:
+                workspace_override = [self._allowed_dirs[0]]
+        outside = is_path_outside_workspace(resolved_path, workspace_override)
         meta: dict[str, Any] = {
             "path": str(resolved_path),
             "size_bytes": size,
