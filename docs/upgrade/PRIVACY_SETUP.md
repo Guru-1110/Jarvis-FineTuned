@@ -9,7 +9,7 @@ Run OpenJarvis with all configuration, databases, caches, and agent workspaces i
 Create a dedicated root for OpenJarvis state (`OPENJARVIS_HOME`) and a separate sandboxed workspace subfolder for file tools:
 
 ```powershell
-New-Item -ItemType Directory -Force -Path "D:\JarvisData\workspace" | Out-Null
+New-Item -ItemType Directory -Force -Path "D:\JarvisData\workspace\notes" | Out-Null
 ```
 
 Keep `OPENJARVIS_HOME` **outside** both your personal profile (`C:\Users\<user>`) and the `OpenJarvis` source repository itself. OpenJarvis refuses to run if `OPENJARVIS_HOME` resolves inside its own source tree.
@@ -20,21 +20,30 @@ Keep `OPENJARVIS_HOME` **outside** both your personal profile (`C:\Users\<user>`
 
 By default, when `OPENJARVIS_HOME` (and `XDG_DATA_HOME`) are unset, OpenJarvis stores its config, SQLite databases (`memory.db`, `knowledge.db`, `traces.db`, `telemetry.db`, `audit.db`, `sessions.db`, `agents.db`, `pending_memories.db`, `sync_state.db`, `scheduler.db`), `.vault_key`, credentials, Markdown memory files (`SOUL.md`, `MEMORY.md`, `USER.md`), and `cache/` under `~/.openjarvis` (`%USERPROFILE%\.openjarvis` on Windows).
 
-### Windows PowerShell (Current Session)
+### Windows PowerShell (Current Session Only)
 
 ```powershell
 $env:OPENJARVIS_HOME = "D:\JarvisData"
 $env:OPENJARVIS_WORKSPACE = "D:\JarvisData\workspace"
 ```
 
-### Windows PowerShell (Persist for Your User Account)
+### Windows PowerShell (Persist with `setx`)
 
 ```powershell
-[Environment]::SetEnvironmentVariable("OPENJARVIS_HOME", "D:\JarvisData", "User")
-[Environment]::SetEnvironmentVariable("OPENJARVIS_WORKSPACE", "D:\JarvisData\workspace", "User")
+setx OPENJARVIS_HOME "D:\JarvisData"
+setx OPENJARVIS_WORKSPACE "D:\JarvisData\workspace"
 ```
 
-Open a new terminal after setting persistent user environment variables so new processes pick them up.
+Open a new PowerShell window after `setx` so new processes inherit the environment variables.
+
+### Running Commands When `jarvis` Is Not on `PATH`
+
+Always run OpenJarvis from inside `D:\JarvisData\workspace` using `uv run --project`:
+
+```powershell
+Set-Location "D:\JarvisData\workspace"
+uv run --project C:\Users\prasa\Downloads\OpenJarvis jarvis config path
+```
 
 ### WSL / Linux / macOS
 
@@ -90,9 +99,9 @@ scan_output = true
 mode = "redact"
 enforce_tool_confirmation = true
 # Restrict file_read / file_write strictly to chosen folders:
-allowed_dirs = ["D:\\JarvisData\\workspace"]
+allowed_dirs = ["D:/JarvisData/workspace"]
 # To opt in a second folder explicitly later:
-# allowed_dirs = ["D:\\JarvisData\\workspace", "D:\\Projects\\AllowedNotes"]
+# allowed_dirs = ["D:/JarvisData/workspace", "D:/Projects/AllowedNotes"]
 
 [security.capabilities]
 enabled = true
@@ -121,30 +130,38 @@ OpenJarvis does **not** run automatic background scans of your home directory or
 
 ## 5. Verify Isolation & Confirm Nothing Else Is Indexed
 
-Run all checks from `D:\JarvisData\workspace` with `OPENJARVIS_HOME` set:
+Run all checks from `D:\JarvisData\workspace` with `OPENJARVIS_HOME=D:\JarvisData` and `OPENJARVIS_WORKSPACE=D:\JarvisData\workspace`:
 
-1. **Confirm active root, config, and cache directories:**
+```powershell
+Set-Location "D:\JarvisData\workspace"
+$env:OPENJARVIS_HOME = "D:\JarvisData"
+$env:OPENJARVIS_WORKSPACE = "D:\JarvisData\workspace"
+```
+
+1. **Confirm active root, config, cache directories, and loaded policy:**
    ```powershell
-   jarvis config path
+   uv run --project C:\Users\prasa\Downloads\OpenJarvis jarvis config path
+   uv run --project C:\Users\prasa\Downloads\OpenJarvis jarvis config show loaded --json
+   uv run --project C:\Users\prasa\Downloads\OpenJarvis jarvis doctor
    ```
-   Verify `Resolved via: OPENJARVIS_HOME` and that every path (`Home (root)`, `Config file`, `Cache`) begins with `D:\JarvisData`.
+   Verify `Resolved via: OPENJARVIS_HOME`, confirm every path (`Home (root)`, `Config file`, `Cache`, `db_path` fields, `soul_path`/`memory_path`/`user_path`) starts with `D:\JarvisData`, and confirm `security.allowed_dirs` is `["D:/JarvisData/workspace"]` (not `"."`).
 
 2. **Run the built-in data-boundary audit:**
    ```powershell
-   jarvis scan --data-boundaries --strict --show-paths
+   uv run --project C:\Users\prasa\Downloads\OpenJarvis jarvis scan --data-boundaries --strict --show-paths
    ```
    Confirm that no unexpected cloud leakage or mis-scoped local stores are flagged and all reported local store paths point under `D:\JarvisData`.
 
 3. **Check memory & indexed document counts:**
    ```powershell
-   jarvis memory stats
-   jarvis memory list
+   uv run --project C:\Users\prasa\Downloads\OpenJarvis jarvis memory stats
+   uv run --project C:\Users\prasa\Downloads\OpenJarvis jarvis memory list
    ```
    Verify `Database path` points to `D:\JarvisData\memory.db` and inspect `Documents` / stored facts.
 
 4. **Check connector status:**
    ```powershell
-   jarvis connect --list
+   uv run --project C:\Users\prasa\Downloads\OpenJarvis jarvis connect --list
    ```
    Verify connectors you did not explicitly configure show `disconnected`. (This check inspects configured paths/token existence only; it does not read user file contents.)
 
@@ -160,7 +177,7 @@ Run all checks from `D:\JarvisData\workspace` with `OPENJARVIS_HOME` set:
            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)).fetchone():
                print(db, [r[0] for r in c.execute(f"SELECT DISTINCT source FROM {tbl}")])
            c.close()
-   '@ | python -
+   '@ | uv run --project C:\Users\prasa\Downloads\OpenJarvis python -
    ```
    Confirm every returned `source` belongs solely to your allowlisted folders and nothing references your home profile directory.
 
