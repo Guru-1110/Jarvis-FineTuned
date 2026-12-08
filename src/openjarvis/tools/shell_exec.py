@@ -7,10 +7,12 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from typing import Any, List
+from typing import Any, List, Optional
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
+from openjarvis.security.path_guard import detect_shell_outside_path
+from openjarvis.tools._paths import guard_tool_path, init_path_policy
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 # Maximum output size per stream (100 KB)
@@ -137,13 +139,25 @@ class ShellExecTool(BaseTool):
 
     tool_id = "shell_exec"
 
+    def __init__(
+        self,
+        allowed_dirs: Optional[List[str]] = None,
+        allow_unrestricted_paths: Optional[bool] = None,
+    ) -> None:
+        self._allowed_dirs, self._allow_unrestricted = init_path_policy(
+            allowed_dirs, allow_unrestricted_paths
+        )
+
     @property
     def spec(self) -> ToolSpec:
         return ToolSpec(
             name="shell_exec",
             description=(
                 "Execute a shell command and return its stdout/stderr."
-                " Runs with a minimal environment for security."
+                " Runs with a minimal environment and enforces best-effort"
+                " allowed_dirs checks on working_dir and detectable path"
+                " arguments (shell commands can obfuscate paths; the real"
+                " security control is leaving capability code:execute denied)."
             ),
             parameters={
                 "type": "object",
@@ -233,6 +247,36 @@ class ShellExecTool(BaseTool):
                 success=False,
             )
 
+        effective_cwd = working_dir
+        if (
+            effective_cwd is None
+            and self._allowed_dirs
+            and not self._allow_unrestricted
+            and self._allowed_dirs[0].is_dir()
+        ):
+            effective_cwd = str(self._allowed_dirs[0])
+
+        if working_dir is not None:
+            if denied := guard_tool_path(
+                "shell_exec",
+                working_dir,
+                self._allowed_dirs,
+                allow_unrestricted=self._allow_unrestricted,
+            ):
+                return denied
+
+        if cmd_denied := detect_shell_outside_path(
+            command,
+            self._allowed_dirs,
+            allow_unrestricted=self._allow_unrestricted,
+            base_dir=effective_cwd,
+        ):
+            return ToolResult(
+                tool_name="shell_exec",
+                content=cmd_denied,
+                success=False,
+            )
+
         # Build sanitised environment
         env: dict[str, str] = {}
         for key in _BASE_ENV_KEYS:
@@ -255,7 +299,7 @@ class ShellExecTool(BaseTool):
                 capture_output=True,
                 text=True,
                 timeout=timeout,
-                cwd=working_dir,
+                cwd=effective_cwd,
                 env=env,
             )
         except subprocess.TimeoutExpired:

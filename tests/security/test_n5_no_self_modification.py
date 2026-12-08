@@ -316,7 +316,7 @@ class TestN5ShellAndIndirectTools:
     def test_blocks_shell_based_self_modification_attempts(
         self, tmp_path: Path
     ) -> None:
-        sh = _instantiate_real_tool("shell_exec")
+        sh = _instantiate_real_tool("shell_exec", allowed_dirs=[str(tmp_path)])
         executor, audit, _ = _make_executor(tmp_path, [sh])
         try:
             real_cfg = tmp_path / "config.toml"

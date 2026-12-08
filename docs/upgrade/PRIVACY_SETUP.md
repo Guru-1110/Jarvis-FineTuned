@@ -58,7 +58,7 @@ export OPENJARVIS_WORKSPACE="/mnt/d/JarvisData/workspace"
 
 ## 3. Configure `[security]` Allowlists in `config.toml`
 
-`[security].allowed_dirs` defaults to `["."]` — which resolves against the process working directory at startup. Never launch `jarvis` from `C:\Users\<user>`, and **never** set `allowed_dirs = []` (an empty list disables path allowlisting in `file_read` and `file_write`).
+`[security].allowed_dirs` now defaults to `$OPENJARVIS_WORKSPACE` (or `<OPENJARVIS_HOME>/workspace` when `OPENJARVIS_WORKSPACE` is unset) — never `"."`. An empty `allowed_dirs = []` denies all paths; unrestricted access requires `allow_unrestricted_paths = true`. Both local file tools and `shell_exec` enforce `allowed_dirs` (`shell_exec` checks `working_dir` and detectable path arguments on a **best-effort** basis because shell commands can still reference paths indirectly via scripts, variables, or obfuscation; the primary control is leaving capability `code:execute` denied via `default_deny = true`).
 
 Because `jarvis config set` only accepts scalar values (`bool`, `int`, `float`, `str`) and cannot write TOML arrays, edit `D:\JarvisData\config.toml` directly:
 
@@ -72,10 +72,8 @@ Add or update these sections in `D:\JarvisData\config.toml`:
 ```toml
 [agent]
 # Limit enabled tools to only what this workspace needs.
-# Note: Only `file_read` and `file_write` enforce `[security].allowed_dirs` today.
-# Avoid enabling `memory_index`, `pdf_extract`, `audio_transcribe`, `git_status`,
-# `git_diff`, `git_log`, `apply_patch`, `db_query`, or `shell_exec` unless running
-# inside a dedicated workspace container or after per-tool allowlist hardening.
+# All path-aware tools enforce [security].allowed_dirs; note that shell_exec
+# path filtering is best-effort and code:execute remains denied by default.
 tools = "file_read,think,calculator"
 context_from_memory = false
 

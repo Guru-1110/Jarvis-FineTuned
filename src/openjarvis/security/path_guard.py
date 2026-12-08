@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import os
+import re
+import shlex
+import sys
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -23,6 +26,7 @@ PATH_GUARDED_TOOLS: frozenset[str] = frozenset(
         "apply_patch",
         "db_query",
         "browser_screenshot",
+        "shell_exec",
     }
 )
 
@@ -198,3 +202,220 @@ def check_path_allowed(
             "(allowed_dirs is empty)."
         )
     return f"Access denied: {path} is outside allowed directories."
+
+
+_URL_PREFIXES = ("http://", "https://", "mailto:", "ws://", "wss://")
+_INLINE_CODE_FLAGS = frozenset({"-c", "-e", "--command", "-command", "-encodedcommand"})
+_HOME_ENV_PATH_RE = re.compile(
+    r"(?:%USERPROFILE%|%HOME%|%OneDrive(?:Consumer|Commercial)?%|"
+    r"\$env:(?:USERPROFILE|HOME)|\$(?:HOME|USERPROFILE)\b)",
+    re.IGNORECASE,
+)
+_EMBEDDED_PATH_RE = re.compile(
+    r"(?:"
+    r"[A-Za-z]:[\\/][^\s'\"`;,|&<>()]+"
+    r"|\\\\[^\s'\"`;,|&<>()]+"
+    r"|(?:~|\.\.)[\\/][^\s'\"`;,|&<>()]*"
+    r"|(?<=['\"])/(?:[^\s'\"`;,|&<>()]+)"
+    r")"
+)
+
+
+def _check_shell_token_path(
+    token: str,
+    allowed_dirs: Sequence[Path | str],
+    *,
+    allow_unrestricted: bool,
+    base_dir: Optional[Path | str],
+) -> Optional[str]:
+    """Return an error string if *token* refers to a path outside *allowed_dirs*."""
+    tok = token.strip().strip("\"'")
+    if not tok or tok.lower().startswith(_URL_PREFIXES):
+        return None
+    if _HOME_ENV_PATH_RE.search(tok):
+        expanded = os.path.expandvars(tok)
+        if _HOME_ENV_PATH_RE.search(expanded):
+            return (
+                f"Access denied: {tok} resolves to user home "
+                "outside allowed directories."
+            )
+        return check_path_allowed(
+            expanded,
+            allowed_dirs,
+            allow_unrestricted=allow_unrestricted,
+            base_dir=base_dir,
+        )
+
+    is_windows_drive = bool(re.match(r"^[A-Za-z]:", tok))
+    is_win_switch = os.name == "nt" and bool(re.match(r"^/[A-Za-z]{1,2}$", tok))
+    is_posix_abs = tok.startswith("/") and len(tok) > 1 and not is_win_switch
+    is_tilde_or_parent = (
+        tok in {"~", ".."}
+        or tok.startswith(("~/", "~\\", "../", "..\\"))
+        or ".." in Path(tok).parts
+    )
+    has_sep = "/" in tok or "\\" in tok
+
+    if (
+        is_windows_drive
+        or tok.startswith("\\\\")
+        or is_posix_abs
+        or is_tilde_or_parent
+        or has_sep
+    ):
+        return check_path_allowed(
+            tok,
+            allowed_dirs,
+            allow_unrestricted=allow_unrestricted,
+            base_dir=base_dir,
+        )
+
+    # Bare filename/symlink inside base_dir that links outside allowed_dirs.
+    if base_dir is not None and not tok.startswith("-"):
+        candidate = Path(os.path.expanduser(os.fspath(base_dir))) / tok
+        try:
+            if candidate.is_symlink() or candidate.exists():
+                return check_path_allowed(
+                    candidate,
+                    allowed_dirs,
+                    allow_unrestricted=allow_unrestricted,
+                )
+        except OSError:
+            return None
+    return None
+
+
+def _is_sys_executable(token: str) -> bool:
+    """Return True if *token* resolves to the running Python interpreter binary."""
+    try:
+        return normalize_path(token.strip().strip("\"'")) == normalize_path(
+            sys.executable
+        )
+    except OSError:
+        return False
+
+
+def detect_shell_outside_path(
+    command: str,
+    allowed_dirs: Sequence[Path | str],
+    *,
+    allow_unrestricted: bool = False,
+    base_dir: Optional[Path | str] = None,
+) -> Optional[str]:
+    """Best-effort check for shell arguments or paths escaping *allowed_dirs*."""
+    if allow_unrestricted:
+        return None
+    if not allowed_dirs:
+        return (
+            f"Access denied: command rejected because allowed_dirs is empty "
+            f"({command!r})."
+        )
+    if not isinstance(command, str) or not command.strip():
+        return None
+
+    # 1. Catch embedded absolute, home, or traversal paths inside inline code/strings.
+    for home_match in _HOME_ENV_PATH_RE.finditer(command):
+        if err := _check_shell_token_path(
+            home_match.group(0),
+            allowed_dirs,
+            allow_unrestricted=False,
+            base_dir=base_dir,
+        ):
+            return err
+
+    for match in _EMBEDDED_PATH_RE.finditer(command):
+        lit = match.group(0)
+        if _is_sys_executable(lit):
+            continue
+        if err := check_path_allowed(
+            lit,
+            allowed_dirs,
+            allow_unrestricted=False,
+            base_dir=base_dir,
+        ):
+            return err
+
+    # 2. Parse shell tokens per pipeline/command segment.
+    try:
+        tokens = shlex.split(command, posix=(os.name != "nt"))
+    except ValueError:
+        tokens = command.split()
+
+    expect_command = True
+    expect_inline_code = False
+    expect_redirect_target = False
+    for raw_tok in tokens:
+        tok = raw_tok.strip().strip("\"'")
+        if not tok:
+            continue
+        if tok in {"&&", "||", ";", "|", "&"}:
+            expect_command = True
+            expect_inline_code = False
+            expect_redirect_target = False
+            continue
+        if tok in {">", ">>", "<", "2>", "2>>", "&>", "1>"}:
+            expect_redirect_target = True
+            continue
+        if redir := re.match(r"^(?:>>?|<<?|2>>?|&>|1>)(.+)$", tok):
+            if err := _check_shell_token_path(
+                redir.group(1),
+                allowed_dirs,
+                allow_unrestricted=False,
+                base_dir=base_dir,
+            ):
+                return err
+            expect_redirect_target = False
+            continue
+        if expect_inline_code:
+            # Inline code already scanned by regex above; do not treat entire
+            # script snippet as a single path token.
+            expect_inline_code = False
+            continue
+        if expect_redirect_target:
+            if err := _check_shell_token_path(
+                tok,
+                allowed_dirs,
+                allow_unrestricted=False,
+                base_dir=base_dir,
+            ):
+                return err
+            expect_redirect_target = False
+            continue
+        if expect_command:
+            expect_command = False
+            if tok == ".." or tok.startswith(("~/", "~\\", "../", "..\\")):
+                if err := _check_shell_token_path(
+                    tok,
+                    allowed_dirs,
+                    allow_unrestricted=False,
+                    base_dir=base_dir,
+                ):
+                    return err
+            continue
+
+        if tok.lower() in _INLINE_CODE_FLAGS:
+            expect_inline_code = True
+            continue
+
+        if "=" in tok and not tok.startswith("="):
+            _, _, rhs = tok.partition("=")
+            if rhs:
+                if err := _check_shell_token_path(
+                    rhs,
+                    allowed_dirs,
+                    allow_unrestricted=False,
+                    base_dir=base_dir,
+                ):
+                    return err
+            continue
+
+        if not _is_sys_executable(tok):
+            if err := _check_shell_token_path(
+                tok,
+                allowed_dirs,
+                allow_unrestricted=False,
+                base_dir=base_dir,
+            ):
+                return err
+
+    return None

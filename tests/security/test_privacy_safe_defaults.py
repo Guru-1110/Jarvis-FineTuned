@@ -513,3 +513,72 @@ class TestFix3SharedPathGuard:
         ):
             kwargs = file_tool_kwargs(tool_name, cfg)
             assert kwargs.get("allowed_dirs") == [str(tmp_path)], tool_name
+
+
+class TestFix4ShellExecPathGuard:
+    """FIX-4: shell_exec enforces allowed_dirs on working_dir and path arguments."""
+
+    def test_shell_exec_blocks_outside_working_dir_and_path_args(
+        self, tmp_path: Path
+    ) -> None:
+        import sys
+
+        from openjarvis.tools.shell_exec import ShellExecTool
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        secret = outside / "secret.txt"
+        secret.write_text("top secret", encoding="utf-8")
+        (ws / "hello.txt").write_text("hi ws", encoding="utf-8")
+
+        tool = ShellExecTool(allowed_dirs=[str(ws)])
+        assert "best-effort" in tool.spec.description.lower()
+        assert "code:execute" in tool.spec.description
+
+        # Outside working_dir denied
+        wd_res = tool.execute(
+            command=f'"{sys.executable}" -c "print(1)"',
+            working_dir=str(outside),
+        )
+        assert wd_res.success is False
+        assert "outside allowed directories" in wd_res.content
+
+        # Outside file read / redirect / traversal arguments denied
+        for bad_cmd in (
+            f"type {secret}" if sys.platform == "win32" else f"cat {secret}",
+            f"dir {outside}" if sys.platform == "win32" else f"ls {outside}",
+            f"echo pwn > {outside / 'out.txt'}",
+            "cat ../outside/secret.txt",
+            f'"{sys.executable}" -c "print(open(r\'{secret}\').read())"',
+            "ls ~/secret",
+        ):
+            res = tool.execute(command=bad_cmd, working_dir=str(ws))
+            assert res.success is False, f"Expected block for: {bad_cmd}"
+            assert "outside allowed directories" in res.content.lower()
+
+        assert not (outside / "out.txt").exists()
+
+        # Inside workspace command succeeds (including sys.executable)
+        ok_res = tool.execute(
+            command=f'"{sys.executable}" -c "print(open(\'hello.txt\').read())"',
+            working_dir=str(ws),
+        )
+        assert ok_res.success is True
+        assert "hi ws" in ok_res.content
+
+    def test_shell_exec_wired_in_file_tool_kwargs_and_default_deny_kept(
+        self, tmp_path: Path
+    ) -> None:
+        from openjarvis.core.config import CapabilitiesConfig, JarvisConfig
+        from openjarvis.tools.shell_exec import ShellExecTool
+
+        assert CapabilitiesConfig().default_deny is True
+        cfg = JarvisConfig()
+        cfg.security.allowed_dirs = [str(tmp_path)]
+        kwargs = file_tool_kwargs("shell_exec", cfg)
+        assert kwargs.get("allowed_dirs") == [str(tmp_path)]
+        assert (
+            ShellExecTool(allowed_dirs=[]).execute(command="echo hi").success is False
+        )
