@@ -50,6 +50,7 @@ _BUILTIN_TOOL_MODULES = (
     "browser",
     "browser_axtree",
     "career_tools",
+    "comms_tools",
     "proactive_tools",
 )
 

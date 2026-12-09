@@ -138,6 +138,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.channel_cmd import channel
     from openjarvis.cli.channels_cmd import channels
     from openjarvis.cli.chat_cmd import chat
+    from openjarvis.cli.comms_cmd import calendar_group, email_group
     from openjarvis.cli.compose_cmd import compose
     from openjarvis.cli.config_cmd import config
     from openjarvis.cli.connect_cmd import connect
@@ -208,6 +209,8 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(connect, "connect")
     cli.add_command(digest, "digest")
     cli.add_command(career, "career")
+    cli.add_command(email_group, "email")
+    cli.add_command(calendar_group, "calendar")
     cli.add_command(dsa, "dsa")
     cli.add_command(plan, "plan")
     cli.add_command(killswitch, "killswitch")

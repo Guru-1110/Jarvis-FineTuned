@@ -393,6 +393,7 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "browser_screenshot": [Capability.NETWORK_FETCH, Capability.FILE_WRITE],
     "browser_type": [Capability.NETWORK_FETCH],
     "calculator": [],
+    "calendar_check_conflicts": [Capability.MEMORY_READ],
     "career_defense": [Capability.MEMORY_READ, Capability.MEMORY_WRITE],
     "career_list": [Capability.MEMORY_READ],
     "career_track": [Capability.MEMORY_WRITE, Capability.SCHEDULE_CREATE],
@@ -410,6 +411,12 @@ DEFAULT_TOOL_CAPABILITIES: Dict[str, List[str]] = {
     "db_query": [Capability.CODE_EXECUTE],
     "digest_collect": [Capability.MEMORY_READ, Capability.NETWORK_FETCH],
     "docker_shell_exec": [Capability.CODE_EXECUTE],
+    "email_draft_reply": [Capability.MEMORY_WRITE],
+    "email_triage_read": [
+        Capability.MEMORY_READ,
+        Capability.MEMORY_WRITE,
+        Capability.NETWORK_FETCH,
+    ],
     "execute_pending_actions": [
         Capability.SYSTEM_ADMIN,
         Capability.CHANNEL_SEND,

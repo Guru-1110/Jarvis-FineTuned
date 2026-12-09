@@ -130,6 +130,7 @@ _STRIPPED_TOOL_NAMES_WHEN_TAINTED: FrozenSet[str] = frozenset(
         "user_profile_manage",
         "image_generate",
         "text_to_speech",
+        "email_draft_reply",
         TAINT_CLEAR_ACTION_TYPE,
     }
 )
@@ -154,6 +155,7 @@ _SAFE_READ_TOOL_NAMES: FrozenSet[str] = frozenset(
         "kg_neighbors",
         "calendar_search",
         "calendar_upcoming",
+        "calendar_check_conflicts",
         "channel_list",
         "channel_status",
         "agent_list",
@@ -184,6 +186,7 @@ EXTERNAL_INGESTION_TOOLS: FrozenSet[str] = frozenset(
         "browser_type",
         "browser_screenshot",
         "digest_collect",
+        "email_triage_read",
         "get_weather",
         "fx_macro_data",
     }
