@@ -149,6 +149,7 @@ _SAFE_READ_TOOL_NAMES: FrozenSet[str] = frozenset(
         "knowledge_sql",
         "retrieval",
         "scan_chunks",
+        "semantic_search_local",
         "memory_retrieve",
         "memory_search",
         "kg_query",
@@ -187,6 +188,7 @@ EXTERNAL_INGESTION_TOOLS: FrozenSet[str] = frozenset(
         "browser_screenshot",
         "digest_collect",
         "email_triage_read",
+        "job_discover",
         "get_weather",
         "fx_macro_data",
     }

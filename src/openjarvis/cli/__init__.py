@@ -159,6 +159,13 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.operators_cmd import operators
     from openjarvis.cli.optimize_cmd import optimize_group
     from openjarvis.cli.pearl_cmd import pearl
+    from openjarvis.cli.phase6_cmd import (
+        automation_group,
+        discover_group,
+        github_group,
+        search_group,
+        tutor_group,
+    )
     from openjarvis.cli.plan_cmd import plan
     from openjarvis.cli.quickstart_cmd import quickstart
     from openjarvis.cli.registry_cmd import registry
@@ -213,6 +220,11 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(calendar_group, "calendar")
     cli.add_command(dsa, "dsa")
     cli.add_command(plan, "plan")
+    cli.add_command(discover_group, "discover")
+    cli.add_command(github_group, "github")
+    cli.add_command(tutor_group, "tutor")
+    cli.add_command(search_group, "search")
+    cli.add_command(automation_group, "automation")
     cli.add_command(killswitch, "killswitch")
     cli.add_command(killswitch, "ks")
     cli.add_command(halt_cmd, "halt")
