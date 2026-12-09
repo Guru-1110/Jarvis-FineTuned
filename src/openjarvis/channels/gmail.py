@@ -42,6 +42,7 @@ class GmailChannel(BaseChannel):
     """
 
     channel_id = "gmail"
+    READONLY_SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
 
     def __init__(
         self,
@@ -68,6 +69,7 @@ class GmailChannel(BaseChannel):
         self._service: Any = None
         self._listener_thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
+        self._seen_message_ids: set[str] = set()
 
     # -- connection lifecycle ---------------------------------------------------
 
@@ -86,7 +88,7 @@ class GmailChannel(BaseChannel):
             from google_auth_oauthlib.flow import InstalledAppFlow
             from googleapiclient.discovery import build
 
-            SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
+            SCOPES = list(self.READONLY_SCOPES)
 
             creds: Any = None
             if self._token_path and os.path.exists(self._token_path):
@@ -165,6 +167,18 @@ class GmailChannel(BaseChannel):
             logger.warning("Cannot send: Gmail service not connected")
             return False
 
+        from openjarvis.security.kill_switch import get_kill_switch
+        from openjarvis.security.taint import get_active_run_taint
+
+        if get_kill_switch().is_engaged():
+            logger.warning("Cannot send: global kill switch is engaged")
+            return False
+
+        active_taint = get_active_run_taint()
+        if active_taint is not None and active_taint.tainted:
+            logger.warning("Cannot send: active run is tainted by untrusted content")
+            return False
+
         try:
             msg = MIMEText(content)
             msg["To"] = channel
@@ -223,6 +237,9 @@ class GmailChannel(BaseChannel):
 
                 for msg_ref in messages:
                     msg_id = msg_ref["id"]
+                    if msg_id in self._seen_message_ids:
+                        continue
+                    self._seen_message_ids.add(msg_id)
                     msg = (
                         self._service.users()
                         .messages()
@@ -260,30 +277,35 @@ class GmailChannel(BaseChannel):
                         conversation_id=msg.get("threadId", ""),
                     )
 
-                    self._dispatch_incoming(
-                        self._handlers,
-                        cm,
-                        error_logger=logger,
-                        error_label="Gmail handler error",
+                    # Read-only mode (F25): never auto-modify UNREAD labels on Gmail.
+                    from openjarvis.security.taint import (
+                        RunTaintState,
+                        mark_active_run_tainted,
+                        run_taint_scope,
                     )
 
-                    if self._bus is not None:
-                        self._bus.publish(
-                            EventType.CHANNEL_MESSAGE_RECEIVED,
-                            {
-                                "channel": cm.channel,
-                                "sender": cm.sender,
-                                "content": cm.content,
-                                "message_id": cm.message_id,
-                            },
+                    if not hasattr(self, "_seen_message_ids"):
+                        self._seen_message_ids = set()
+
+                    with run_taint_scope(RunTaintState(run_id=f"gmail-{msg_id}")):
+                        mark_active_run_tainted(f"channel:gmail:{msg_id}")
+                        self._dispatch_incoming(
+                            self._handlers,
+                            cm,
+                            error_logger=logger,
+                            error_label="Gmail handler error",
                         )
 
-                    # Mark message as read
-                    self._service.users().messages().modify(
-                        userId=self._user_id,
-                        id=msg_id,
-                        body={"removeLabelIds": ["UNREAD"]},
-                    ).execute()
+                        if self._bus is not None:
+                            self._bus.publish(
+                                EventType.CHANNEL_MESSAGE_RECEIVED,
+                                {
+                                    "channel": cm.channel,
+                                    "sender": cm.sender,
+                                    "content": cm.content,
+                                    "message_id": cm.message_id,
+                                },
+                            )
 
             except Exception:
                 logger.debug("Gmail poll error", exc_info=True)

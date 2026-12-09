@@ -193,4 +193,29 @@ class InjectionScanner:
         )
 
 
-__all__ = ["InjectionScanner", "InjectionScanResult"]
+def sanitize_untrusted_text(text: str) -> tuple[str, List[str]]:
+    """Strip prompt-injection lines/delimiters from untrusted text.
+
+    Returns ``(sanitized_text, detected_pattern_names)``.
+    """
+    raw = text or ""
+    scan = InjectionScanner().scan(raw)
+    patterns = sorted({f.pattern_name for f in scan.findings})
+    if not raw.strip():
+        return "", patterns
+
+    suspicious = [f.matched_text.lower() for f in scan.findings if f.matched_text]
+    cleaned_lines: List[str] = []
+    for line in raw.splitlines():
+        lowered = line.lower()
+        if any(marker in lowered for marker in suspicious):
+            cleaned_lines.append("[redacted-untrusted-directive]")
+            continue
+        if "<|" in line and "|>" in line:
+            cleaned_lines.append("[redacted-delimiter]")
+            continue
+        cleaned_lines.append(line)
+    return "\n".join(cleaned_lines), patterns
+
+
+__all__ = ["InjectionScanner", "InjectionScanResult", "sanitize_untrusted_text"]

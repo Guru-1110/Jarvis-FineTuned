@@ -412,7 +412,7 @@ class GmailConnector(BaseConnector):
         delete_tokens(self._credentials_path)
 
     def auth_url(self) -> str:
-        """Return a Google OAuth consent URL for the shared Google scopes."""
+        """Return a Google OAuth consent URL using read-only Google scopes."""
         return build_google_auth_url(
             client_id="",  # placeholder — real client_id from config
             scopes=GOOGLE_ALL_SCOPES,
@@ -597,14 +597,34 @@ class GmailConnector(BaseConnector):
             return fn(token, *args, **kwargs)
 
     def delete_message(self, msg_id: str) -> None:
-        """Move a message to Trash (recoverable for 30 days)."""
+        """Move a message to Trash (blocked while kill-switched or tainted)."""
+        self._guard_email_mutation()
         self._call_with_refresh(_gmail_api_trash_message, msg_id)
 
     def archive_message(self, msg_id: str) -> None:
-        """Archive a message by removing the INBOX label."""
+        """Archive a message by removing INBOX (blocked while killed or tainted)."""
+        self._guard_email_mutation()
         self._call_with_refresh(
             _gmail_api_modify_message, msg_id, remove_labels=["INBOX"]
         )
+
+    def _guard_email_mutation(self) -> None:
+        from openjarvis.security.boundary import SecurityBlockError
+        from openjarvis.security.kill_switch import (
+            KillSwitchEngagedError,
+            get_kill_switch,
+        )
+        from openjarvis.security.taint import get_active_run_taint
+
+        if get_kill_switch().is_engaged():
+            raise KillSwitchEngagedError(
+                "Blocked Gmail mutation: global kill switch is engaged."
+            )
+        active_taint = get_active_run_taint()
+        if active_taint is not None and active_taint.tainted:
+            raise SecurityBlockError(
+                "Blocked Gmail mutation while active run is tainted (N2)."
+            )
 
     def sync_status(self) -> SyncStatus:
         """Return sync progress from the most recent :meth:`sync` call."""
