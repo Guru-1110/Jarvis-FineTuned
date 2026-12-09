@@ -29,7 +29,7 @@
 | **Phase 2** | Memory provenance, Tasks & deadlines, Reminders & quiet hours, Daily briefing + Free-slot planner, DSA revision engine (`F15`–`F18`) | `phase-2` | Done (`F15`–`F18` complete; Gate 2 report in `PHASE2_REPORT.md`) |
 | **Phase 3** | Career Core MVP: Opportunity & Test/Round tracker, Master Resume store, JD analysis & tailoring, Faithfulness gate, ATS DOCX/PDF export (`F19`–`F21`) | `phase-3` | Done (`F19`–`F21` + `N3` complete; Gate 3 report in `PHASE3_REPORT.md`) |
 | **Phase 4** | Interview-defense mode (`N8`), Company assessment prep kits, Programs tracker & Weekly Review (`F22`–`F24`) | `phase-4` | Done (`F22`–`F24` + `N8` complete; 8/8 Never-list enforced; Gate 4 report in `PHASE4_REPORT.md`) |
-| **Phase 5** | Email (Gmail read-only replacing `gmail.modify`, categorization, draft-only) & Calendar (read + conflict detection, approved writes) (`F25`–`F26`) | `phase-5` (future) | Todo |
+| **Phase 5** | Email (Gmail read-only replacing `gmail.modify`, categorization, draft-only) & Calendar (read + conflict detection, approved writes) (`F25`–`F26`) | `phase-5-email-calendar` | Done (`F25`–`F26` complete; report in `PHASE5_REPORT.md`) |
 | **Phase 6** | Discovery (sanctioned sources), Semantic search, GitHub assistant, Learning/AI tutor, Automations, Doc/Installer hygiene & Security Demo (`F27`–`F30`) | `phase-6` (future) | Todo |
 
 ---
@@ -103,8 +103,8 @@
 
 | ID | Feature | Status | Commit Hash | Acceptance Criteria |
 |---|---|---|---|---|
-| **F25** | Gmail read-only ingestion, categorization & draft-only replies (`UPGRADE_PLAN §2 F8`) | Todo | — | Replace `gmail.modify` broad OAuth scope in `channels/gmail.py` / connectors with read-only scope; incoming emails always mark run TAINTED (`N2`); extract deadlines/test dates as pending suggestions (`N4`); draft replies only, sending blocked unless F10 approval bound to exact recipient/body (`N1`). |
-| **F26** | Calendar read, conflict detection & approval-gated writes | Todo | — | Read events & detect clashes against classes/tests/free slots; calendar writes require F10 hash-bound approval (`N1`) and respect F12 kill switch. |
+| **F25** | Gmail read-only ingestion, categorization & draft-only replies (`UPGRADE_PLAN §2 F8`) | **Done** | `phase-5-email-calendar` | Replaced `gmail.modify` with `gmail.readonly` across `connectors/oauth.py`, `channels/gmail.py`, and `connectors/gmail.py`; `EmailTriageEngine` taints runs (`N2`), strips injections (`sanitize_untrusted_text`), stages deadlines into `PendingMemoryStore` (`N4`), saves local drafts, and gates `email_send` behind F10 single-use SHA-256 approvals (`N1`). |
+| **F26** | Calendar read, conflict detection & approval-gated writes | **Done** | `phase-5-email-calendar` | Switched default calendar consent to `calendar.readonly`; `CalendarManager` detects overlaps across calendar events, `TestRound`s, `TodoTask` deadlines, and `PlannerStore` `FreeSlot`s; `/v1/comms/*`, `jarvis email`/`calendar`, `comms_tools`, and `ExecutePendingActionsTool` gate all calendar writes behind F10 + F12 (`HTTP 423`). |
 
 ---
 

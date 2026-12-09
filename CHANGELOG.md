@@ -10,6 +10,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+**Phase 5 — Read-Only Email Triage & Calendar Conflict Detection (`F25`–`F26`)** —
+replaced broad `gmail.modify` and `calendar` OAuth scopes in `GOOGLE_ALL_SCOPES`,
+`GmailChannel`, and `GmailConnector` with `gmail.readonly` and `calendar.readonly`,
+removed implicit `UNREAD` label mutation during inbox polling, added
+`EmailTriageEngine` (run tainting `N2`, injection stripping via
+`sanitize_untrusted_text`, `PendingMemoryStore` deadline staging `N4`, draft-only
+replies, and F10 SHA-256 single-use `email_send` approvals `N1`), and added
+`CalendarManager` conflict detection (overlapping events, `TestRound` interviews,
+`TodoTask` deadlines, and `FreeSlot` windows) plus `/v1/comms/*`,
+`jarvis email` / `jarvis calendar` CLI commands, and `comms_tools`.
+(Undo: `git revert` Phase 5 commits on `phase-5-email-calendar`.)
+
 **Apple Foundation Models (AFM 3)** — a new in-process `afm` engine drives
 Apple's `apple-fm-sdk` directly, with no HTTP hop and no second process whose
 CPU draw would land inside the same energy measurement window. Install with
