@@ -3,7 +3,7 @@
 
   <h1>Jarvis-FineTuned — Local-First Personal & Career AI</h1>
 
-  <p><b>A security-hardened fork of <a href="https://github.com/open-jarvis/OpenJarvis">OpenJarvis</a> adding fail-closed agent guardrails (N1–N8), deterministic scheduling &amp; DSA spaced repetition, and an unhallucinated ATS resume &amp; placement engine.</b></p>
+  <p><b>A security-hardened fork of <a href="https://github.com/open-jarvis/OpenJarvis">OpenJarvis</a> adding fail-closed agent guardrails (N1–N8), deterministic scheduling &amp; DSA spaced repetition, an unhallucinated ATS resume &amp; placement engine, read-only email/calendar triage, and partitioned semantic search.</b></p>
 
   <p>
     <a href="https://github.com/Guru-1110/Jarvis-FineTuned/actions/workflows/ci.yml"><img src="https://github.com/Guru-1110/Jarvis-FineTuned/actions/workflows/ci.yml/badge.svg" alt="CI Status"></a>
@@ -13,17 +13,20 @@
   </p>
 </div>
 
-> **Fork Notice & Upstream Attribution:** This repository (`Guru-1110/Jarvis-FineTuned`) is my personal fork and upgrade of Stanford Scaling Intelligence Lab's [open-jarvis/OpenJarvis](https://github.com/open-jarvis/OpenJarvis), licensed under the [Apache License 2.0](LICENSE). All Phase 0–4 security hardening, career workflows, tests, and fork CI changes (`F1`–`F24`, tagged at `jarvis-v1.0.0`) were built on top of the inherited local inference, agent runtime, and CLI foundation.
+> **Fork Notice & Upstream Attribution:** This repository (`Guru-1110/Jarvis-FineTuned`) is my personal fork and upgrade of Stanford Scaling Intelligence Lab's [open-jarvis/OpenJarvis](https://github.com/open-jarvis/OpenJarvis), licensed under the [Apache License 2.0](LICENSE). All Phase 0–6 security hardening, privacy defaults, career workflows, read-only email/calendar, discovery/tutor/search/automations, tests, and fork CI changes (`F1`–`F30`) were built on top of the inherited local inference, agent runtime, and CLI foundation.
 
 ---
 
-## What I Built (Phases 0–4, `F1`–`F24`)
+## What I Built (Phases 0–6, `F1`–`F30`)
 
 - **Fail-Closed Security Core (`F1`–`F14`, `N1`–`N8`):** Replaced auto-approved tool callbacks with default-deny `CapabilityPolicy`, AST-validated subprocess REPL isolation, SHA-256 parameter-bound single-use approvals (`900s` TTL), tamper-evident Merkle audit logging, a `<= 2.0s` kill switch (`HTTP 423`), and sticky untrusted-run capability stripping.
 - **Quarantined Memory & Quiet-Hours Scheduler (`F15`–`F16`, `N4`):** Added provenance metadata (`source`, `confidence`, `expires_at`, `confirmed_by`) with TTL pruning and `TRUST_UNTRUSTED` staging queues requiring human review, plus recurring deadline tasks generating `7d`/`1d`/`2h` reminders deferred during quiet hours.
 - **Free-Slot Planner & Spaced DSA Engine (`F17`–`F18`):** Built duration-fitted daily scheduling over recurring weekly free slots, zero-fabrication grounded daily briefings, and `1/3/7/21`-day spaced DSA repetition with automatic hint-failure resets and weak-pattern ranking.
 - **Verified Career Core & ATS Export (`F19`–`F21`, `N3`, `N6`):** Implemented a SQLite+FTS5 13-stage placement tracker (manual-only `Applied` gate), 3-variant master resume store, injection-sanitizing JD gap analyzer with reversible cloud PII stripping, and independent `verify_faithfulness()` blocking ungrounded claims before single-page `.docx`/`.pdf` export.
 - **Interview Defense, Prep Kits & Weekly Review (`F22`–`F24`, `N8`):** Enforced Socratic explain-it checks gating `"interview-ready"` flags (`DefenseRequiredError`), auto-assembled one-page company prep sheets from `TestRound` syllabi + weak DSA patterns, tracked pausable programs, and exposed grounded weekly reviews via CLI, FastAPI (`/v1/career/*`), and React UI (`/career`).
+- **Privacy Safe Defaults (`FIX-1`–`FIX-6`):** Removed `"."` from default `allowed_dirs` (defaults to `$OPENJARVIS_WORKSPACE` / `$OPENJARVIS_HOME/workspace`; empty `[]` denies all), blocked personal root startup without override, unified `path_guard` across tools & `shell_exec`, and gated `jarvis tunnel start` behind API auth + explicit allowlist.
+- **Read-Only Email Triage & Calendar Conflicts (`F25`–`F26`, `F8`, `N1`, `N2`, `N4`):** Replaced `gmail.modify` & write `calendar` OAuth scopes with `gmail.readonly` and `calendar.readonly`, added injection-stripping email categorization with `PendingMemoryStore` deadline staging, draft-only replies behind `F10` approvals, cross-schedule conflict detection (`/v1/comms/*`), and `jarvis email` / `jarvis calendar`.
+- **Sanctioned Discovery, GitHub Assistant, Tutor, N6 Search & Automations (`F27`–`F30`):** Added SSRF + `robots.txt` + terms-gated job discovery feeds (`N2` tainted quarantine), read-first GitHub triage & F10-gated comment drafts, Socratic study-path tutoring, hybrid FTS5+cosine semantic search enforcing `local_only`/`restricted`/`shareable` egress rules (`N6`/`N7`), kill-switch/F10-gated automations (`/v1/*` & `jarvis discover/github/tutor/search/automation`), read-only installer/Pearl audit ([`INSTALLER_MINING_AUDIT.md`](docs/upgrade/INSTALLER_MINING_AUDIT.md)), and the runnable security demo ([`SECURITY_DEMO.md`](docs/SECURITY_DEMO.md)).
 
 ---
 
@@ -101,6 +104,10 @@ mode = "redact"                  # "redact" | "warn" | "block"
 enforce_tool_confirmation = true # SHA-256 param-bound single-use approvals
 merkle_audit = true              # Fail-closed Merkle audit chain
 ssrf_protection = true
+# allowed_dirs defaults to $OPENJARVIS_WORKSPACE (or $OPENJARVIS_HOME/workspace);
+# never "." — set explicit workspace folders, and [] denies all path access:
+# allowed_dirs = ["/path/to/dedicated/workspace"]
+allow_unrestricted_paths = false
 
 [security.capabilities]
 enabled = true
@@ -185,9 +192,20 @@ uv run jarvis killswitch status
 
 ---
 
+## Security & Privacy Architecture
+
+See the dedicated walkthrough and security docs:
+- **Runnable Security Demo:** [`docs/SECURITY_DEMO.md`](docs/SECURITY_DEMO.md) — offline verification of `FIX-1`–`FIX-6` workspace isolation, `N2` tainting + prompt-injection stripping, `F10` single-use SHA-256 approvals, `< 2s` `F12` kill switch (`HTTP 423`), `N6` `local_only` egress block, and `F11` Merkle audit chain tamper detection.
+- **Dedicated Data Setup & Privacy Guarantees:** [`docs/upgrade/PRIVACY_SETUP.md`](docs/upgrade/PRIVACY_SETUP.md) & [`docs/upgrade/PRIVACY_FIXES.md`](docs/upgrade/PRIVACY_FIXES.md) — configuring isolated `OPENJARVIS_HOME` / `OPENJARVIS_WORKSPACE` folders so personal directories are never indexed or accessed by default.
+- **Installer & Mining Audit (`F29`):** [`docs/upgrade/INSTALLER_MINING_AUDIT.md`](docs/upgrade/INSTALLER_MINING_AUDIT.md) — read-only supply-chain and opt-in telemetry verification of `scripts/install/` and `openjarvis/mining/`.
+
+---
+
 ## Demo
 
-*Visual captures pending local screen recording into [`docs/assets/`](docs/assets/):*
+For the interactive security verification demo, follow [`docs/SECURITY_DEMO.md`](docs/SECURITY_DEMO.md).
+
+*Optional visual captures in [`docs/assets/`](docs/assets/) are queued for local screen recording (commands documented in [`docs/upgrade/DEMO_SCRIPT.md`](docs/upgrade/DEMO_SCRIPT.md)):*
 
 | Capture | Path | Shows |
 |---|---|---|
@@ -247,10 +265,11 @@ uv run python scripts/ci/check_junit_baseline.py --junit full.junitxml --baselin
 
 ## Roadmap
 
-1. **Read-Only Gmail Triage (`F25`):** Replace broad `gmail.modify` OAuth scope with read-only ingestion that taints runs (`N2`), stages detected test dates into `PendingMemoryStore` (`N4`), and permits draft-only replies behind `F10` approval.
-2. **Calendar Conflict Detection (`F26`):** Parse local/synced calendars to flag test-round vs class-slot clashes and gate calendar writes behind single-use approvals (`N1`).
-3. **Rust Advisory Re-Lock & Doc/Installer Hygiene (`F29`–`F30`):** Run `cargo update` on `rust/` and `frontend/src-tauri/` on a Rust `1.89+` host to re-enable `security-sast.yml -> rust-advisories` ([`POST_RELEASE_CI.md`](docs/upgrade/POST_RELEASE_CI.md)), audit installer/Pearl pinned refs (`F29`), and add a runnable `docs/SECURITY_DEMO.md` walkthrough (`F30`).
-4. **Sanctioned Discovery & Semantic Search (`F27`–`F28`):** Add allowlisted job-feed ingestion (`check_ssrf()` + `N2`) and `N6`-partitioned local semantic search.
+All planned Python phases (`F1`–`F30` across Phases 0–6) and privacy hardening fixes (`FIX-1`–`FIX-6`) are implemented:
+
+1. **Completed (`F25`–`F26`):** Read-only Gmail triage, `PendingMemoryStore` deadline staging, draft-only replies (`F10`), and cross-schedule calendar conflict detection.
+2. **Completed (`F27`–`F30`):** Sanctioned discovery (`check_ssrf()` + `robots.txt` + `N2`), read-first GitHub assistant, Socratic tutor & study paths, `N6`-partitioned semantic search, F10/F12 automations, installer/Pearl audit (`INSTALLER_MINING_AUDIT.md`), and offline security demo (`SECURITY_DEMO.md`).
+3. **Optional Host Follow-Up (Rust `1.89+`):** Run `cargo update` on `rust/` and `frontend/src-tauri/` on a Rust `1.89+` host to re-enable `security-sast.yml -> rust-advisories` ([`POST_RELEASE_CI.md`](docs/upgrade/POST_RELEASE_CI.md)).
 
 ---
 
