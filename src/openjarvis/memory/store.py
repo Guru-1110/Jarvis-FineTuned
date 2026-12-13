@@ -12,6 +12,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import random
 import sys
 import tempfile
 import threading
@@ -33,6 +34,60 @@ if sys.platform != "win32":
 _WINDOWS_LOCK_RETRY_SECONDS = 0.01
 _WINDOWS_LOCK_RETRY_ERRNOS = {errno.EACCES, errno.EAGAIN, errno.EDEADLK}
 _WINDOWS_LOCK_RETRY_WINERRORS = {33}  # ERROR_LOCK_VIOLATION
+
+_WINDOWS_REPLACE_MAX_ATTEMPTS = 10
+_WINDOWS_REPLACE_BASE_DELAY_SECONDS = 0.005
+_WINDOWS_REPLACE_MAX_DELAY_SECONDS = 0.1
+_WINDOWS_REPLACE_RETRY_ERRNOS = {errno.EACCES}
+# ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32)
+_WINDOWS_REPLACE_RETRY_WINERRORS = {5, 32}
+_JITTER_RNG = random.SystemRandom()
+
+
+def _is_windows_platform() -> bool:
+    return sys.platform == "win32"
+
+
+def _is_transient_windows_replace_error(exc: OSError) -> bool:
+    """Return True for transient Windows replace denials (WinError 5/32, EACCES)."""
+    if not _is_windows_platform():
+        return False
+    winerror = getattr(exc, "winerror", None)
+    if winerror is not None:
+        return winerror in _WINDOWS_REPLACE_RETRY_WINERRORS
+    if exc.errno is not None:
+        return exc.errno in _WINDOWS_REPLACE_RETRY_ERRNOS
+    return isinstance(exc, PermissionError)
+
+
+def _replace_with_retry(
+    src: str | Path,
+    dst: str | Path,
+    *,
+    max_attempts: int = _WINDOWS_REPLACE_MAX_ATTEMPTS,
+    base_delay: float = _WINDOWS_REPLACE_BASE_DELAY_SECONDS,
+    max_delay: float = _WINDOWS_REPLACE_MAX_DELAY_SECONDS,
+) -> None:
+    """Atomically replace *dst* with *src*, retrying transient Windows denials.
+
+    On Windows, unguarded readers (``LocalFactStore.__init__``, ``list``,
+    ``count``) or AV/search-indexer handles can briefly hold either the
+    destination file or the newly closed temp file without
+    ``FILE_SHARE_DELETE``, causing ``os.replace`` to raise a transient
+    ``PermissionError`` (``WinError 5`` / ``EACCES``).
+    """
+    attempts = max(1, int(max_attempts))
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            if attempt + 1 >= attempts or not _is_transient_windows_replace_error(exc):
+                raise
+            delay = min(max_delay, base_delay * (2**attempt))
+            sleep_for = delay * _JITTER_RNG.uniform(0.5, 1.0)
+            if sleep_for > 0:
+                time.sleep(sleep_for)
 
 
 def _lock_windows_blocking(
@@ -420,7 +475,7 @@ class LocalFactStore(FactStore):
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as tmp_f:
                 tmp_f.write(payload)
-            os.replace(tmp_name, self._path)
+            _replace_with_retry(tmp_name, self._path)
         except BaseException:
             try:
                 os.unlink(tmp_name)
