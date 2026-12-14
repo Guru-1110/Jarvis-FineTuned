@@ -54,7 +54,13 @@ def _disconnect_source(registry: object, source: str) -> None:
         console.print(f"[red]Failed to disconnect {source}: {exc}[/red]")
 
 
-def _connect_source(registry: object, source: str, path: str = "") -> None:
+def _connect_source(
+    registry: object,
+    source: str,
+    path: str = "",
+    *,
+    allow_outside_workspace: bool = False,
+) -> None:
     """Route connector setup by auth_type."""
     console = Console()
 
@@ -76,6 +82,19 @@ def _connect_source(registry: object, source: str, path: str = "") -> None:
             console.print(
                 f"[red]{source} requires a --path argument (e.g. --path ~/vault).[/red]"
             )
+            return
+        from openjarvis.security.path_guard import check_path_allowed
+        from openjarvis.tools._paths import resolve_path_policy
+
+        allowed_dirs, allow_unrestricted = resolve_path_policy(
+            None, True if allow_outside_workspace else None
+        )
+        if err := check_path_allowed(
+            path,
+            allowed_dirs,
+            allow_unrestricted=allow_unrestricted,
+        ):
+            console.print(f"[red]{source}: {err}[/red]")
             return
         try:
             instance = connector_cls(vault_path=path)
@@ -193,6 +212,12 @@ def _connect_source(registry: object, source: str, path: str = "") -> None:
     default="",
     help="Path for filesystem connectors (e.g., Obsidian vault).",
 )
+@click.option(
+    "--allow-outside-workspace",
+    is_flag=True,
+    default=False,
+    help="Explicitly allow connecting a filesystem path outside allowed_dirs.",
+)
 @click.pass_context
 def connect(
     ctx: click.Context,
@@ -201,6 +226,7 @@ def connect(
     trigger_sync: bool,
     disconnect_source: str,
     path: str,
+    allow_outside_workspace: bool,
 ) -> None:
     """Manage data source connections (Gmail, Obsidian, etc.)."""
     # Lazy imports to avoid top-level side effects
@@ -220,7 +246,12 @@ def connect(
         return
 
     if source:
-        _connect_source(ConnectorRegistry, source, path=path)
+        _connect_source(
+            ConnectorRegistry,
+            source,
+            path=path,
+            allow_outside_workspace=allow_outside_workspace,
+        )
         return
 
     # No arguments — show help

@@ -247,7 +247,9 @@ def instantiate_registered_tool(
                 "return no results.",
                 name,
             )
-        return tool_cls(backend=memory_backend)
+        from openjarvis.tools._paths import file_tool_kwargs
+
+        return tool_cls(backend=memory_backend, **file_tool_kwargs(name, app_config))
     if name in _CHANNEL_TOOLS:
         if channel_backend is None:
             logger.warning(

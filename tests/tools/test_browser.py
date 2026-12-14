@@ -759,9 +759,10 @@ class TestBrowserScreenshotTool:
         assert "full page" in result.content
         page.screenshot.assert_called_once_with(full_page=True)
 
-    def test_execute_screenshot_save_to_file(self, tmp_path):
+    def test_execute_screenshot_save_to_file(self, tmp_path, monkeypatch):
         from openjarvis.tools.browser import BrowserScreenshotTool
 
+        monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(tmp_path))
         fake_png = b"\x89PNGscreenshot"
         page = _make_mock_page()
         page.screenshot.return_value = fake_png

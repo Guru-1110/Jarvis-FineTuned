@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Optional
 
-from openjarvis.connectors.store import KnowledgeStore
+try:
+    from openjarvis.connectors.store import KnowledgeStore
+except ImportError:  # circular import when connectors.store loads before tools
+    KnowledgeStore: Any = None  # type: ignore[assignment,misc]
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
 from openjarvis.tools._stubs import BaseTool, ToolSpec
@@ -99,7 +102,14 @@ class KnowledgeSearchTool(BaseTool):
             # instantiate registry tools that way): use the default store,
             # the one Data Sources and uploads write to.
             try:
-                self._store = KnowledgeStore()
+                store_cls = KnowledgeStore
+                if store_cls is None:
+                    from openjarvis.connectors.store import (
+                        KnowledgeStore as _KnowledgeStore,
+                    )
+
+                    store_cls = _KnowledgeStore
+                self._store = store_cls()
             except Exception:
                 self._store = None
         if self._store is None and self._retriever is None:

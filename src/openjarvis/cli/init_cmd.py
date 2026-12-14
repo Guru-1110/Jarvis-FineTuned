@@ -14,6 +14,7 @@ from rich.panel import Panel
 from openjarvis.cli._analytics_consent import apply_analytics_choice
 from openjarvis.cli._banner import print_banner
 from openjarvis.cli._bootstrap import detect_cloud_keys
+from openjarvis.cli._first_run import confirm_state_location
 from openjarvis.cli._presets import preset_search_paths, resolve_preset
 from openjarvis.cli.model import find_model_spec, hf_download, ollama_pull
 from openjarvis.cli.scan_cmd import PrivacyScanner
@@ -298,6 +299,12 @@ def _do_download(engine: str, model: str, spec, console: Console) -> None:
     hidden=True,
     help="Run init non-interactively; called by the bare-jarvis first-run guard.",
 )
+@click.option(
+    "--confirm-default-home",
+    is_flag=True,
+    default=False,
+    help="Confirm creating default ~/.openjarvis state when OPENJARVIS_HOME is unset.",
+)
 @click.pass_context
 def init(
     ctx: click.Context,
@@ -312,6 +319,7 @@ def init(
     preset: Optional[str] = None,
     from_bare_jarvis: bool = False,
     analytics: bool | None = None,
+    confirm_default_home: bool = False,
 ) -> None:
     """Detect hardware and generate ~/.openjarvis/config.toml."""
     print_banner(quiet=(ctx.obj or {}).get("quiet", False))
@@ -338,6 +346,15 @@ def init(
         else:
             console.print("Use [bold]--force[/bold] to overwrite.")
         raise SystemExit(1)
+
+    confirm_flag = confirm_default_home or bool(
+        (ctx.obj or {}).get("confirm_default_home", False)
+    )
+    confirm_state_location(
+        DEFAULT_CONFIG_DIR,
+        DEFAULT_CONFIG_PATH,
+        confirm_default_home=confirm_flag,
+    )
 
     # Handle --preset: copy a starter config and return early
     if preset:

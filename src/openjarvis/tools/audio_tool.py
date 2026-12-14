@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, List, Optional
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
+from openjarvis.tools._paths import guard_tool_path, init_path_policy
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 _SUPPORTED_FORMATS = {".mp3", ".wav", ".m4a", ".ogg", ".flac", ".webm"}
@@ -20,6 +21,15 @@ class AudioTranscribeTool(BaseTool):
 
     tool_id = "audio_transcribe"
     is_local = False
+
+    def __init__(
+        self,
+        allowed_dirs: Optional[List[str]] = None,
+        allow_unrestricted_paths: Optional[bool] = None,
+    ) -> None:
+        self._allowed_dirs, self._allow_unrestricted = init_path_policy(
+            allowed_dirs, allow_unrestricted_paths
+        )
 
     @property
     def spec(self) -> ToolSpec:
@@ -71,6 +81,23 @@ class AudioTranscribeTool(BaseTool):
                 content=f"File not found: {file_path}",
                 success=False,
             )
+
+        from openjarvis.security.file_policy import is_sensitive_file
+
+        if is_sensitive_file(path):
+            return ToolResult(
+                tool_name="audio_transcribe",
+                content=f"Access denied: {file_path} is a sensitive file.",
+                success=False,
+            )
+
+        if denied := guard_tool_path(
+            "audio_transcribe",
+            path,
+            self._allowed_dirs,
+            allow_unrestricted=self._allow_unrestricted,
+        ):
+            return denied
 
         # Validate format
         suffix = path.suffix.lower()

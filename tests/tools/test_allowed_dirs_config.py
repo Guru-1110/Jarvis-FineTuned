@@ -18,12 +18,29 @@ def test_explicit_argument_wins(tmp_path: Path) -> None:
     assert resolve_allowed_dirs([str(tmp_path)]) == [str(tmp_path)]
 
 
-def test_explicit_empty_list_does_not_load_ambient_config(monkeypatch):
+def test_explicit_empty_list_does_not_load_ambient_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(
         "openjarvis.core.config.load_config",
         Mock(side_effect=AssertionError("explicit policy must win")),
     )
     assert resolve_allowed_dirs([]) == []
+    secret = tmp_path / "secret.txt"
+    secret.write_text("secret", encoding="utf-8")
+    # Empty allowed_dirs must deny all reads and writes (never unrestricted).
+    assert FileReadTool(allowed_dirs=[]).execute(path=str(secret)).success is False
+    assert (
+        FileWriteTool(allowed_dirs=[]).execute(path=str(secret), content="x").success
+        is False
+    )
+    # Unrestricted access requires the explicit allow_unrestricted_paths opt-in.
+    assert (
+        FileReadTool(allowed_dirs=[], allow_unrestricted_paths=True)
+        .execute(path=str(secret))
+        .content
+        == "secret"
+    )
 
 
 @pytest.mark.parametrize("tool_class", [FileReadTool, FileWriteTool])
@@ -58,8 +75,19 @@ def test_scalar_toml_policy_is_rejected_instead_of_allowing_root(tmp_path, monke
         FileReadTool()
 
 
-def test_config_default_is_current_dir() -> None:
-    assert JarvisConfig().security.allowed_dirs == ["."]
+def test_config_default_is_workspace_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("OPENJARVIS_WORKSPACE", raising=False)
+    monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path / "oj"))
+    cfg = JarvisConfig()
+    assert cfg.security.allowed_dirs != ["."]
+    assert cfg.security.allowed_dirs == [str((tmp_path / "oj" / "workspace").resolve())]
+    assert cfg.security.allow_unrestricted_paths is False
+
+    custom_ws = tmp_path / "custom_ws"
+    monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(custom_ws))
+    assert JarvisConfig().security.allowed_dirs == [str(custom_ws.resolve())]
 
 
 def test_config_allowed_dirs_restricts_file_read(tmp_path, monkeypatch) -> None:

@@ -60,15 +60,41 @@ def memory() -> None:
     type=click.IntRange(min=0),
     help="Overlap between chunks in tokens.",
 )
+@click.option(
+    "--allow-outside-workspace",
+    is_flag=True,
+    default=False,
+    help="Explicitly allow indexing paths outside security.allowed_dirs.",
+)
 def index(
     path: str,
     backend: str | None,
     chunk_size: int,
     chunk_overlap: int,
+    allow_outside_workspace: bool,
 ) -> None:
     """Index documents from a file or directory."""
+    from openjarvis.security.file_policy import is_sensitive_file
+    from openjarvis.security.path_guard import check_path_allowed
+    from openjarvis.tools._paths import resolve_path_policy
+
     console = Console(stderr=True)
     target = Path(path)
+
+    allowed_dirs, allow_unrestricted = resolve_path_policy(
+        None, True if allow_outside_workspace else None
+    )
+    if err := check_path_allowed(
+        target,
+        allowed_dirs,
+        allow_unrestricted=allow_unrestricted,
+    ):
+        console.print(f"[red]{err}[/red]")
+        raise SystemExit(1)
+
+    if target.is_file() and is_sensitive_file(target):
+        console.print(f"[red]Access denied:[/red] {path} is a sensitive file.")
+        raise SystemExit(1)
 
     if not target.exists():
         console.print(f"[red]Path not found:[/red] {path}")
@@ -81,7 +107,12 @@ def index(
     )
 
     console.print(f"[cyan]Indexing[/cyan] {path} ...")
-    chunks = ingest_path(target, config=cfg)
+    chunks = ingest_path(
+        target,
+        config=cfg,
+        allowed_dirs=allowed_dirs,
+        allow_unrestricted_paths=allow_unrestricted,
+    )
 
     if not chunks:
         console.print("[yellow]No indexable content found.[/yellow]")

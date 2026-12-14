@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import base64
-from typing import Any
+from pathlib import Path
+from typing import Any, List, Optional
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
+from openjarvis.tools._paths import guard_tool_path, init_path_policy
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 
@@ -488,6 +490,15 @@ class BrowserScreenshotTool(BaseTool):
     tool_id = "browser_screenshot"
     is_local = False
 
+    def __init__(
+        self,
+        allowed_dirs: Optional[List[str]] = None,
+        allow_unrestricted_paths: Optional[bool] = None,
+    ) -> None:
+        self._allowed_dirs, self._allow_unrestricted = init_path_policy(
+            allowed_dirs, allow_unrestricted_paths
+        )
+
     @property
     def spec(self) -> ToolSpec:
         return ToolSpec(
@@ -512,6 +523,7 @@ class BrowserScreenshotTool(BaseTool):
                 },
             },
             category="browser",
+            required_capabilities=["network:fetch", "file:write"],
         )
 
     def execute(self, **params: Any) -> ToolResult:
@@ -519,7 +531,10 @@ class BrowserScreenshotTool(BaseTool):
         full_page = params.get("full_page", False)
 
         if path:
-            from openjarvis.security.file_policy import protected_path_reason
+            from openjarvis.security.file_policy import (
+                is_sensitive_file,
+                protected_path_reason,
+            )
 
             if reason := protected_path_reason(str(path)):
                 return ToolResult(
@@ -527,6 +542,19 @@ class BrowserScreenshotTool(BaseTool):
                     content=f"Access denied (N5): cannot write screenshot to {reason}.",
                     success=False,
                 )
+            if is_sensitive_file(Path(str(path))):
+                return ToolResult(
+                    tool_name="browser_screenshot",
+                    content=f"Access denied: {path} is a sensitive file.",
+                    success=False,
+                )
+            if denied := guard_tool_path(
+                "browser_screenshot",
+                str(path),
+                self._allowed_dirs,
+                allow_unrestricted=self._allow_unrestricted,
+            ):
+                return denied
 
         try:
             page = _session.page

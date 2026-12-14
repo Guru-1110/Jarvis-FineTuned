@@ -294,15 +294,12 @@ class TestN5DirectAndTraversalPaths:
             audit.close()
 
     def test_file_read_on_src_openjarvis_still_allowed(self, tmp_path: Path) -> None:
-        fr = _instantiate_real_tool("file_read")
+        init_file = (
+            Path(__file__).resolve().parents[2] / "src" / "openjarvis" / "__init__.py"
+        )
+        fr = _instantiate_real_tool("file_read", allowed_dirs=[str(init_file.parent)])
         executor, audit, _ = _make_executor(tmp_path, [fr], grants=("file:read",))
         try:
-            init_file = (
-                Path(__file__).resolve().parents[2]
-                / "src"
-                / "openjarvis"
-                / "__init__.py"
-            )
             res = executor.execute(
                 ToolCall(
                     id="read_ok",
@@ -319,7 +316,7 @@ class TestN5ShellAndIndirectTools:
     def test_blocks_shell_based_self_modification_attempts(
         self, tmp_path: Path
     ) -> None:
-        sh = _instantiate_real_tool("shell_exec")
+        sh = _instantiate_real_tool("shell_exec", allowed_dirs=[str(tmp_path)])
         executor, audit, _ = _make_executor(tmp_path, [sh])
         try:
             real_cfg = tmp_path / "config.toml"

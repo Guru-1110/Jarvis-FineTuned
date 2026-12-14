@@ -8,8 +8,11 @@ Rust ``git_tools.rs`` implementation uses.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from openjarvis.tools.git_tool import (
     GitCommitTool,
@@ -17,6 +20,12 @@ from openjarvis.tools.git_tool import (
     GitLogTool,
     GitStatusTool,
 )
+
+
+@pytest.fixture(autouse=True)
+def _workspace_tmp(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENJARVIS_WORKSPACE", f"{tmp_path}{os.pathsep}.")
+
 
 # ---------------------------------------------------------------------------
 # Helpers — mock Rust backend

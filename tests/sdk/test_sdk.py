@@ -246,8 +246,9 @@ class TestMemoryHandle:
         handle.close()
         handle.close()  # should not raise
 
-    def test_index_file(self, tmp_path):
+    def test_index_file(self, tmp_path, monkeypatch):
         # Create a test file with enough content to produce chunks
+        monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(tmp_path))
         test_file = tmp_path / "test.txt"
         words = " ".join(f"word{i}" for i in range(100))
         test_file.write_text(words)

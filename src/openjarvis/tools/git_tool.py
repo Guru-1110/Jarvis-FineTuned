@@ -5,11 +5,12 @@ from __future__ import annotations
 import logging
 import shutil
 import subprocess
-from typing import Any
+from typing import Any, List, Optional
 
 from openjarvis._rust_bridge import get_rust_module
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
+from openjarvis.tools._paths import guard_tool_path, init_path_policy
 from openjarvis.tools._stubs import BaseTool, ToolSpec, kill_switch_blocked_result
 
 logger = logging.getLogger(__name__)
@@ -117,6 +118,15 @@ class GitStatusTool(BaseTool):
 
     tool_id = "git_status"
 
+    def __init__(
+        self,
+        allowed_dirs: Optional[List[str]] = None,
+        allow_unrestricted_paths: Optional[bool] = None,
+    ) -> None:
+        self._allowed_dirs, self._allow_unrestricted = init_path_policy(
+            allowed_dirs, allow_unrestricted_paths
+        )
+
     @property
     def spec(self) -> ToolSpec:
         return ToolSpec(
@@ -146,6 +156,13 @@ class GitStatusTool(BaseTool):
         if blocked is not None:
             return blocked
         repo_path = params.get("repo_path", ".")
+        if denied := guard_tool_path(
+            "git_status",
+            repo_path,
+            self._allowed_dirs,
+            allow_unrestricted=self._allow_unrestricted,
+        ):
+            return denied
         try:
             _rust = get_rust_module()
             output = _rust.GitStatusTool().execute(repo_path)
@@ -177,6 +194,15 @@ class GitDiffTool(BaseTool):
     """Show changes in the working tree or staging area."""
 
     tool_id = "git_diff"
+
+    def __init__(
+        self,
+        allowed_dirs: Optional[List[str]] = None,
+        allow_unrestricted_paths: Optional[bool] = None,
+    ) -> None:
+        self._allowed_dirs, self._allow_unrestricted = init_path_policy(
+            allowed_dirs, allow_unrestricted_paths
+        )
 
     @property
     def spec(self) -> ToolSpec:
@@ -221,6 +247,22 @@ class GitDiffTool(BaseTool):
         repo_path = params.get("repo_path", ".")
         staged = params.get("staged", False)
         file_path = params.get("path")
+        if denied := guard_tool_path(
+            "git_diff",
+            repo_path,
+            self._allowed_dirs,
+            allow_unrestricted=self._allow_unrestricted,
+        ):
+            return denied
+        if file_path:
+            if denied := guard_tool_path(
+                "git_diff",
+                file_path,
+                self._allowed_dirs,
+                allow_unrestricted=self._allow_unrestricted,
+                base_dir=repo_path,
+            ):
+                return denied
 
         if not staged and not file_path:
             try:
@@ -261,6 +303,15 @@ class GitCommitTool(BaseTool):
     """Stage files and create a git commit."""
 
     tool_id = "git_commit"
+
+    def __init__(
+        self,
+        allowed_dirs: Optional[List[str]] = None,
+        allow_unrestricted_paths: Optional[bool] = None,
+    ) -> None:
+        self._allowed_dirs, self._allow_unrestricted = init_path_policy(
+            allowed_dirs, allow_unrestricted_paths
+        )
 
     @property
     def spec(self) -> ToolSpec:
@@ -330,6 +381,25 @@ class GitCommitTool(BaseTool):
                         content=f"Access denied (N5): cannot stage/commit {reason}.",
                         success=False,
                     )
+        if denied := guard_tool_path(
+            "git_commit",
+            repo_path,
+            self._allowed_dirs,
+            allow_unrestricted=self._allow_unrestricted,
+        ):
+            return denied
+        if files:
+            for item in [f.strip() for f in files.split(",") if f.strip()]:
+                if item == ".":
+                    continue
+                if denied := guard_tool_path(
+                    "git_commit",
+                    item,
+                    self._allowed_dirs,
+                    allow_unrestricted=self._allow_unrestricted,
+                    base_dir=repo_path,
+                ):
+                    return denied
 
         # Stage files if specified
         if files:
@@ -370,6 +440,15 @@ class GitLogTool(BaseTool):
 
     tool_id = "git_log"
 
+    def __init__(
+        self,
+        allowed_dirs: Optional[List[str]] = None,
+        allow_unrestricted_paths: Optional[bool] = None,
+    ) -> None:
+        self._allowed_dirs, self._allow_unrestricted = init_path_policy(
+            allowed_dirs, allow_unrestricted_paths
+        )
+
     @property
     def spec(self) -> ToolSpec:
         return ToolSpec(
@@ -409,6 +488,13 @@ class GitLogTool(BaseTool):
         repo_path = params.get("repo_path", ".")
         count = params.get("count", 10)
         oneline = params.get("oneline", True)
+        if denied := guard_tool_path(
+            "git_log",
+            repo_path,
+            self._allowed_dirs,
+            allow_unrestricted=self._allow_unrestricted,
+        ):
+            return denied
 
         try:
             _rust = get_rust_module()

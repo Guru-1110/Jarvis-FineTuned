@@ -169,6 +169,13 @@ def _get_latest_version(current: str) -> str | None:
     if not latest:
         return None
 
+    explicit_home = bool(
+        os.environ.get("OPENJARVIS_HOME", "").strip()
+        or os.environ.get("XDG_DATA_HOME", "").strip()
+    )
+    if not explicit_home and not _CACHE_PATH.parent.exists():
+        return latest
+
     try:
         _CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
         _CACHE_PATH.write_text(

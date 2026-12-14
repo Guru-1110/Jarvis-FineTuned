@@ -520,6 +520,10 @@ class ExecutePendingActionsTool(BaseTool):
                 return _exec_calendar_decline(payload)
             if atype == "calendar_accept":
                 return _exec_calendar_accept(payload)
+            if atype == "email_send":
+                return _exec_email_send(payload)
+            if atype in {"calendar_create", "calendar_update"}:
+                return _exec_calendar_upsert(payload)
             return False, f"No executor registered for action_type '{atype}'"
         except Exception as exc:
             return False, str(exc)
@@ -621,6 +625,60 @@ def _exec_calendar_accept(payload: Dict[str, Any]) -> Tuple[bool, str]:
         conn = GCalendarConnector()
         conn.accept_event(event_id, calendar_id=calendar_id)
         return True, f"Accepted calendar event {event_id}"
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _exec_email_send(payload: Dict[str, Any]) -> Tuple[bool, str]:
+    to = str(payload.get("to") or "").strip()
+    subject = str(payload.get("subject") or "").strip()
+    body = str(payload.get("body") or "").strip()
+    thread_id = str(payload.get("thread_id") or "").strip()
+    if not to or not body:
+        return False, "Missing recipient or body in payload"
+    try:
+        from openjarvis.channels.gmail import GmailChannel
+
+        channel = GmailChannel()
+        if channel._service is None:
+            return False, "GmailChannel transport is not connected"
+        sent = channel.send(
+            to,
+            body,
+            conversation_id=thread_id,
+            metadata={"subject": subject or "Reply"},
+        )
+        return (
+            (True, f"Sent email to {to}")
+            if sent
+            else (False, f"Failed to send email to {to}")
+        )
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _exec_calendar_upsert(payload: Dict[str, Any]) -> Tuple[bool, str]:
+    title = str(payload.get("title") or "").strip()
+    start_at = str(payload.get("start_at") or "").strip()
+    if not title or not start_at:
+        return False, "Missing title or start_at in payload"
+    try:
+        from openjarvis.connectors.calendar_sync import CalendarManager
+
+        mgr = CalendarManager()
+        try:
+            ev = mgr.upsert_event(
+                event_id=str(payload.get("event_id") or "") or None,
+                calendar_id=str(payload.get("calendar_id") or "primary"),
+                title=title,
+                start_at=start_at,
+                end_at=str(payload.get("end_at") or "") or None,
+                source="user_approved",
+                attendees=list(payload.get("attendees") or []),
+            )
+            return True, f"Saved calendar event {ev.id}"
+        finally:
+            mgr.close()
     except Exception as exc:
         return False, str(exc)
 

@@ -78,14 +78,19 @@ class _ProbeTool(BaseTool):
 class TestSecureConfigDefaults:
     """Default dataclass and fresh load_config() values are fail-closed."""
 
-    def test_dataclass_defaults(self) -> None:
+    def test_dataclass_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from openjarvis.core.paths import get_workspace_dirs
+
+        monkeypatch.delenv("OPENJARVIS_WORKSPACE", raising=False)
         caps = CapabilitiesConfig()
         assert caps.enabled is True
         assert caps.default_deny is True
         assert caps.policy_path == ""
 
         sec = SecurityConfig()
-        assert sec.allowed_dirs == ["."]
+        assert sec.allowed_dirs != ["."]
+        assert sec.allowed_dirs == get_workspace_dirs()
+        assert sec.allow_unrestricted_paths is False
 
         srv = ServerConfig()
         assert srv.allowed_hosts == []
@@ -93,11 +98,15 @@ class TestSecureConfigDefaults:
     def test_load_config_without_toml_uses_secure_defaults(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        from openjarvis.core.paths import get_workspace_dirs
+
         _point_to_missing_config(tmp_path, monkeypatch)
+        monkeypatch.delenv("OPENJARVIS_WORKSPACE", raising=False)
         cfg = load_config()
         assert cfg.security.capabilities.enabled is True
         assert cfg.security.capabilities.default_deny is True
-        assert cfg.security.allowed_dirs == ["."]
+        assert cfg.security.allowed_dirs == get_workspace_dirs()
+        assert cfg.security.allow_unrestricted_paths is False
         assert cfg.server.allowed_hosts == []
 
     def test_server_allowed_hosts_key_is_valid_list_str(self) -> None:
@@ -129,26 +138,36 @@ class TestCapabilityPolicyDefaultDeny:
 
 
 class TestFreshUserFilesystemBoundaries:
-    """With no config.toml, file_read and file_write are scoped to cwd."""
+    """With no config.toml, file_read and file_write are scoped to workspace."""
 
-    def test_fresh_user_file_tools_work_in_cwd_and_refuse_outside(
+    def test_fresh_user_file_tools_work_in_workspace_and_refuse_outside(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _point_to_missing_config(tmp_path, monkeypatch)
-        workspace = tmp_path / "workspace"
-        workspace.mkdir()
-        sibling_prefix = tmp_path / "workspace_other"
+        monkeypatch.delenv("OPENJARVIS_WORKSPACE", raising=False)
+        oj_home = tmp_path / "ojhome"
+        monkeypatch.setenv("OPENJARVIS_HOME", str(oj_home))
+        workspace = oj_home / "workspace"
+        workspace.mkdir(parents=True)
+        sibling_prefix = oj_home / "workspace_other"
         sibling_prefix.mkdir()
         outside = tmp_path / "outside.txt"
         outside.write_text("outside secret", encoding="utf-8")
+        parent_outside = oj_home / "outside.txt"
+        parent_outside.write_text("parent outside secret", encoding="utf-8")
         sibling_file = sibling_prefix / "secret.txt"
         sibling_file.write_text("sibling secret", encoding="utf-8")
+        other_cwd = tmp_path / "other_cwd"
+        other_cwd.mkdir()
+        (other_cwd / "cwd.txt").write_text("cwd secret", encoding="utf-8")
 
-        monkeypatch.chdir(workspace)
+        monkeypatch.chdir(other_cwd)
         reader = FileReadTool()
         writer = FileWriteTool()
 
-        assert writer.execute(path="note.txt", content="hello cwd").success is True
+        assert (
+            writer.execute(path="note.txt", content="hello workspace").success is True
+        )
         assert (
             writer.execute(
                 path=str(workspace / "sub" / "nested.txt"),
@@ -160,13 +179,18 @@ class TestFreshUserFilesystemBoundaries:
 
         read_rel = reader.execute(path="note.txt")
         assert read_rel.success is True
-        assert read_rel.content == "hello cwd"
+        assert read_rel.content == "hello workspace"
 
         read_abs = reader.execute(path=str(workspace / "sub" / "nested.txt"))
         assert read_abs.success is True
         assert read_abs.content == "nested ok"
 
-        for bad_target in (str(outside), "../outside.txt", str(sibling_file)):
+        for bad_target in (
+            str(outside),
+            "../outside.txt",
+            str(sibling_file),
+            str(other_cwd / "cwd.txt"),
+        ):
             r_res = reader.execute(path=bad_target)
             assert r_res.success is False
             assert "outside allowed directories" in r_res.content
@@ -215,8 +239,22 @@ class TestFreshUserFilesystemBoundaries:
         assert reader.execute(path=str(custom_dir / "inside_custom.txt")).success
         assert reader.execute(path=str(outside)).success is False
 
-        # Explicit empty list opts back into unrestricted file access.
+        # Explicit empty list denies all paths unless allow_unrestricted_paths is true.
         cfg_path.write_text("[security]\nallowed_dirs = []\n", encoding="utf-8")
+        load_config.cache_clear()
+        denied_reader = FileReadTool()
+        denied_writer = FileWriteTool()
+        assert denied_reader.execute(path=str(outside)).success is False
+        assert (
+            denied_writer.execute(path=str(outside), content="blocked").success is False
+        )
+        assert outside.read_text(encoding="utf-8") == "outside data"
+
+        # Explicit opt-in flag restores unrestricted file access.
+        cfg_path.write_text(
+            "[security]\nallowed_dirs = []\nallow_unrestricted_paths = true\n",
+            encoding="utf-8",
+        )
         load_config.cache_clear()
         unrestricted_reader = FileReadTool()
         unrestricted_writer = FileWriteTool()
@@ -239,7 +277,8 @@ class TestFreshUserCapabilityEnforcement:
         (workspace / "readme.txt").write_text("workspace doc", encoding="utf-8")
         outside = tmp_path / "outside.txt"
         outside.write_text("outside doc", encoding="utf-8")
-        monkeypatch.chdir(workspace)
+        monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(workspace))
+        monkeypatch.chdir(tmp_path)
 
         cfg = load_config()
         cfg.security.rate_limit_enabled = False

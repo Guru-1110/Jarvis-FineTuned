@@ -7,7 +7,8 @@ from typing import Any, List, Optional
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
-from openjarvis.tools._paths import resolve_allowed_dirs
+from openjarvis.security.path_guard import is_path_within
+from openjarvis.tools._paths import init_path_policy
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 # Maximum file size to write (10 MB)
@@ -23,10 +24,11 @@ class FileWriteTool(BaseTool):
     def __init__(
         self,
         allowed_dirs: Optional[List[str]] = None,
+        allow_unrestricted_paths: Optional[bool] = None,
     ) -> None:
-        self._allowed_dirs = [
-            Path(d).expanduser().resolve() for d in resolve_allowed_dirs(allowed_dirs)
-        ]
+        self._allowed_dirs, self._allow_unrestricted = init_path_policy(
+            allowed_dirs, allow_unrestricted_paths
+        )
 
     @property
     def spec(self) -> ToolSpec:
@@ -68,11 +70,10 @@ class FileWriteTool(BaseTool):
 
     def _is_path_allowed(self, path: Path) -> bool:
         """Check if path is within allowed directories."""
-        if not self._allowed_dirs:
-            return True
-        resolved = path.resolve()
-        return any(
-            resolved == d or resolved.is_relative_to(d) for d in self._allowed_dirs
+        return is_path_within(
+            path,
+            self._allowed_dirs,
+            allow_unrestricted=self._allow_unrestricted,
         )
 
     def execute(self, **params: Any) -> ToolResult:

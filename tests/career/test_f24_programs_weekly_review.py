@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
+from typing import Optional
 from unittest.mock import MagicMock
 
 import pytest
@@ -25,8 +26,24 @@ from openjarvis.security.kill_switch import KillSwitch
 from openjarvis.server.app import create_app
 
 
+def _freeze_utc_now(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: datetime, *targets: str
+) -> None:
+    """Freeze module ``datetime.now`` calls to *fixed_now* in tests."""
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz: Optional[tzinfo] = None) -> datetime:
+            if tz is None:
+                return fixed_now.replace(tzinfo=None)
+            return fixed_now.astimezone(tz)
+
+    for target in targets:
+        monkeypatch.setattr(target, _FrozenDatetime)
+
+
 def test_f24_program_pause_resume_reminders_and_weekly_review(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     career_db = tmp_path / "career.db"
     dsa_db = tmp_path / "dsa.db"
@@ -44,7 +61,17 @@ def test_f24_program_pause_resume_reminders_and_weekly_review(
         db_path=career_db, scheduler=scheduler, audit_logger=audit
     )
     try:
-        now = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc).replace(
+            hour=9, minute=0, second=0, microsecond=0
+        )
+        _freeze_utc_now(
+            monkeypatch,
+            now,
+            "openjarvis.scheduler.scheduler.datetime",
+            "openjarvis.career.programs.datetime",
+            "openjarvis.career.tracker.datetime",
+            "openjarvis.learning.dsa_engine.datetime",
+        )
         deadline_iso = (now + timedelta(days=5)).isoformat()
         resume_iso = (now + timedelta(days=3)).isoformat()
 
@@ -184,13 +211,17 @@ def test_f24_routes_and_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     app.state.audit_logger = audit
     app.state.kill_switch = ks
 
+    base_now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    deadline_iso = (base_now + timedelta(days=4)).replace(hour=12, minute=0).isoformat()
+    resume_iso = (base_now + timedelta(days=5)).replace(hour=9, minute=0).isoformat()
+
     client = TestClient(app)
     r_add = client.post(
         "/v1/career/programs",
         json={
             "name": "Google STEP",
             "provider": "Google",
-            "deadline_at": "2026-12-22T12:00:00+00:00",
+            "deadline_at": deadline_iso,
         },
     )
     assert r_add.status_code == 200
@@ -199,7 +230,7 @@ def test_f24_routes_and_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     # Pause without reason -> 400 / 422
     r_bad = client.post(
         f"/v1/career/programs/{prog_id}/pause",
-        json={"pause_reason": "", "resume_at": "2026-12-25T09:00:00+00:00"},
+        json={"pause_reason": "", "resume_at": resume_iso},
     )
     assert r_bad.status_code == 400
 
@@ -207,7 +238,7 @@ def test_f24_routes_and_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         f"/v1/career/programs/{prog_id}/pause",
         json={
             "pause_reason": "Focus on Honeywell OA",
-            "resume_at": "2026-12-25T09:00:00+00:00",
+            "resume_at": resume_iso,
         },
     )
     assert r_pause.status_code == 200

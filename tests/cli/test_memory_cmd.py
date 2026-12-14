@@ -22,6 +22,7 @@ def _register_sqlite():
 def test_memory_index_file(tmp_path: Path, monkeypatch):
     """Index a single text file and check success message."""
     _register_sqlite()
+    monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(tmp_path))
     db_path = str(tmp_path / "mem.db")
 
     # Create a text file with enough content
@@ -43,6 +44,7 @@ def test_memory_index_file(tmp_path: Path, monkeypatch):
 def test_memory_index_replaces_existing_source(tmp_path: Path, monkeypatch):
     """Re-indexing a file replaces its previous chunks."""
     _register_sqlite()
+    monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(tmp_path))
     db_path = str(tmp_path / "mem.db")
     doc = tmp_path / "doc.txt"
     doc.write_text(" ".join(["legacy"] * 100), encoding="utf-8")

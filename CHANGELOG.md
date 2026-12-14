@@ -10,6 +10,61 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+**Phase 6 — Sanctioned Discovery, GitHub Assistant, Tutor, N6 Semantic Search, Automations, Hygiene Audit & Security Demo (`F27`–`F30`)** —
+added `DiscoveryStore` (`src/openjarvis/career/discovery.py`) requiring
+`terms_acknowledged=True`, `http`/`https` + `check_ssrf()`, `robots.txt`
+allow/disallow checks, `N2` tainting + `sanitize_untrusted_text()`, duplicate
+checks against `CareerTrackerStore`, and `pending_review` quarantine
+(`promote_to_tracker` requires `user_confirmed=True` and blocks `"Applied"`);
+added `GitHubAssistant` (`src/openjarvis/connectors/github_assistant.py`) for
+`N2`-tainted read-first issue/PR/notification triage, `path_guard`-bounded
+`inspect_workspace_repo()`, and draft-only comment staging behind F10 SHA-256
+single-use approvals (`N1`); added `LearningTutorStore`
+(`src/openjarvis/learning/tutor.py`) for DSA/test-round study paths and offline
+Socratic drills, `PartitionedSemanticSearch`
+(`src/openjarvis/connectors/semantic_search.py`) combining SQLite FTS5 + 128-dim
+BLAKE2b cosine scoring with fail-closed `local_only`/`restricted`/`shareable`
+egress checks (`N6`/`N7`), and `AutomationManager`
+(`src/openjarvis/scheduler/automations.py`) gated by F12 kill switch, `N2`
+taint, and F10 single-use approvals (`phase6_tools.py`, `phase6_routes.py`,
+`phase6_cmd.py`); added read-only installer & Pearl mining audit
+(`docs/upgrade/INSTALLER_MINING_AUDIT.md`, `F29`); and added the offline
+5-snippet walkthrough (`docs/SECURITY_DEMO.md`), verification test
+(`tests/security/test_f30_security_demo.py`), `README.md` updates,
+`docs/upgrade/PHASE6_REPORT.md`, `docs/upgrade/PROGRESS.md`, and
+`docs/upgrade/FINAL_REPORT.md` (`F30`).
+(Undo: `git revert` Phase 6 commits on `phase-6-completion`.)
+
+**Phase 5 — Read-Only Email Triage & Calendar Conflict Detection (`F25`–`F26`)** —
+replaced broad `gmail.modify` and `calendar` OAuth scopes in `GOOGLE_ALL_SCOPES`,
+`GmailChannel`, and `GmailConnector` with `gmail.readonly` and `calendar.readonly`,
+removed implicit `UNREAD` label mutation during inbox polling, added
+`EmailTriageEngine` (run tainting `N2`, injection stripping via
+`sanitize_untrusted_text`, `PendingMemoryStore` deadline staging `N4`, draft-only
+replies, and F10 SHA-256 single-use `email_send` approvals `N1`), and added
+`CalendarManager` conflict detection (overlapping events, `TestRound` interviews,
+`TodoTask` deadlines, and `FreeSlot` windows) plus `/v1/comms/*`,
+`jarvis email` / `jarvis calendar` CLI commands, and `comms_tools`.
+(Undo: `git revert` Phase 5 commits on `phase-5-email-calendar`.)
+
+**Privacy Safe Defaults & Tunnel Preflight Guard (`FIX-1`–`FIX-6`)** —
+removed `["."]` default from `SecurityConfig.allowed_dirs` so path access
+defaults to `$OPENJARVIS_WORKSPACE` or `<OPENJARVIS_HOME>/workspace` and empty
+`allowed_dirs = []` denies all paths unless `allow_unrestricted_paths = true`
+(`FIX-1`); blocked CLI startup directly from user profile or personal root
+directories (`~`, `Desktop`, `Documents`, `Downloads`, `OneDrive`) without
+`--allow-personal-cwd` or `OPENJARVIS_ALLOW_PERSONAL_CWD=1` (`FIX-2`); unified
+symlink/NTFS-junction/`..`/case-aware `security/path_guard.py` checks across 13
+file/git/media/DB/browser tools, ingestion, `/v1/memory/index`, filesystem
+connectors, and CLI commands (`FIX-3`); enforced `allowed_dirs` on
+`ShellExecTool.working_dir` and detectable command path arguments (`FIX-4`);
+removed silent `mkdir ~/.openjarvis` from read-only `load_config()` and version
+checks, requiring confirmation or `--confirm-default-home` /
+`OPENJARVIS_ACCEPT_DEFAULT_HOME=1` (`FIX-5`); and gated `jarvis tunnel` behind
+configured API auth and an explicit non-personal workspace allowlist
+(`src/openjarvis/cli/tunnel_cmd.py`, `FIX-6`).
+(Undo: `git revert` `fix/privacy-safe-defaults` and `fix/tunnel-preflight-guard` commits.)
+
 **Apple Foundation Models (AFM 3)** — a new in-process `afm` engine drives
 Apple's `apple-fm-sdk` directly, with no HTTP hop and no second process whose
 CPU draw would land inside the same energy measurement window. Install with
@@ -66,6 +121,19 @@ stack with `mss`/`Pillow` fallbacks on other platforms. Adds the
 (default `16384`).
 
 ### Fixed
+
+**Transient Windows `PermissionError` on `LocalFactStore._flush` and date-anchored F19/F24 tests (`b8e3501a`, `16246830`)** —
+added bounded exponential+jittered backoff retry (`_replace_with_retry`) around
+`os.replace` in `LocalFactStore._flush` (`src/openjarvis/memory/store.py`) for
+transient Windows `PermissionError` (`WinError 5`/`32`, `EACCES`) caused by
+unguarded concurrent readers or AV/indexer file locks, along with 4 mock unit
+tests in `tests/memory/test_fact_store.py` (`36/36` unit tests and `30/30`
+multiprocess stress passes); and froze `datetime.now` (`_freeze_utc_now`) with
+relative future dates in `tests/career/test_f19_opportunity_tracker.py` (`4/4`
+passed) and `tests/career/test_f24_programs_weekly_review.py` (`2/2` passed)
+after verifying product code (`tracker.py`, `programs.py`, `scheduler.py`) was
+not at fault.
+(Undo: `git revert b8e3501a 16246830`.)
 
 **Apple Silicon energy was never measured, only modelled.**
 `telemetry/energy_apple.py` imported `AppleSiliconMonitor` from

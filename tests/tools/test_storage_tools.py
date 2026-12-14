@@ -158,6 +158,10 @@ class TestMemorySearchTool:
 
 
 class TestMemoryIndexTool:
+    @pytest.fixture(autouse=True)
+    def _workspace_tempdir(self, monkeypatch):
+        monkeypatch.setenv("OPENJARVIS_WORKSPACE", tempfile.gettempdir())
+
     def test_spec(self):
         tool = MemoryIndexTool()
         assert tool.spec.name == "memory_index"

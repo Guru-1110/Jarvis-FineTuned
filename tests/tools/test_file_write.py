@@ -27,6 +27,7 @@ class TestFileWriteTool:
         assert "No content" in result.content
 
     def test_write_file(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(tmp_path))
         monkeypatch.chdir(tmp_path)
         f = tmp_path / "test.txt"
         tool = FileWriteTool()
@@ -37,6 +38,7 @@ class TestFileWriteTool:
         assert result.metadata["path"] == str(f.resolve())
 
     def test_append_mode(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(tmp_path))
         monkeypatch.chdir(tmp_path)
         f = tmp_path / "test.txt"
         f.write_text("line1\n", encoding="utf-8")
@@ -46,6 +48,7 @@ class TestFileWriteTool:
         assert f.read_text(encoding="utf-8") == "line1\nline2\n"
 
     def test_create_dirs(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(tmp_path))
         monkeypatch.chdir(tmp_path)
         f = tmp_path / "sub" / "deep" / "test.txt"
         tool = FileWriteTool()
@@ -58,6 +61,7 @@ class TestFileWriteTool:
         assert f.read_text(encoding="utf-8") == "nested"
 
     def test_create_dirs_false_missing_parent(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(tmp_path))
         monkeypatch.chdir(tmp_path)
         f = tmp_path / "nonexistent" / "test.txt"
         tool = FileWriteTool()
@@ -132,6 +136,7 @@ class TestFileWriteTool:
         assert f.read_text(encoding="utf-8") == "ok data"
 
     def test_file_size_limit(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(tmp_path))
         monkeypatch.chdir(tmp_path)
         f = tmp_path / "big.txt"
         # 10 MB + 1 byte exceeds the limit
@@ -142,6 +147,7 @@ class TestFileWriteTool:
         assert "too large" in result.content.lower()
 
     def test_write_creates_new_file(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(tmp_path))
         monkeypatch.chdir(tmp_path)
         f = tmp_path / "new_file.txt"
         assert not f.exists()
@@ -152,6 +158,7 @@ class TestFileWriteTool:
         assert f.read_text(encoding="utf-8") == "brand new"
 
     def test_overwrite_existing_file(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(tmp_path))
         monkeypatch.chdir(tmp_path)
         f = tmp_path / "existing.txt"
         f.write_text("old content", encoding="utf-8")

@@ -10,6 +10,7 @@ from typing import Any, List, Optional
 
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
+from openjarvis.tools._paths import guard_tool_path, init_path_policy
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 # ---------------------------------------------------------------------------
@@ -194,6 +195,15 @@ class ApplyPatchTool(BaseTool):
 
     tool_id = "apply_patch"
 
+    def __init__(
+        self,
+        allowed_dirs: Optional[List[str]] = None,
+        allow_unrestricted_paths: Optional[bool] = None,
+    ) -> None:
+        self._allowed_dirs, self._allow_unrestricted = init_path_policy(
+            allowed_dirs, allow_unrestricted_paths
+        )
+
     @property
     def spec(self) -> ToolSpec:
         return ToolSpec(
@@ -288,14 +298,8 @@ class ApplyPatchTool(BaseTool):
                 success=False,
             )
 
-        # Check file exists
+        # Check file exists before allowlist on non-creation patches
         file_existed = path.exists()
-        if file_existed and is_creation:
-            return ToolResult(
-                tool_name="apply_patch",
-                content=f"Cannot create file: {target} already exists.",
-                success=False,
-            )
         if not file_existed:
             empty_source = hunks[0].old_start == 0 and hunks[0].old_count == 0
             if not is_creation and not empty_source:
@@ -304,6 +308,39 @@ class ApplyPatchTool(BaseTool):
                     content=f"File not found: {target}",
                     success=False,
                 )
+
+        base_dir = path.parent if path.is_absolute() else None
+        if denied := guard_tool_path(
+            "apply_patch",
+            path,
+            self._allowed_dirs,
+            allow_unrestricted=self._allow_unrestricted,
+        ):
+            return denied
+        for patch_candidate in extract_patch_paths(patch_text):
+            if denied := guard_tool_path(
+                "apply_patch",
+                patch_candidate,
+                self._allowed_dirs,
+                allow_unrestricted=self._allow_unrestricted,
+                base_dir=base_dir,
+            ):
+                return denied
+        if denied := guard_tool_path(
+            "apply_patch",
+            f"{path}.bak",
+            self._allowed_dirs,
+            allow_unrestricted=self._allow_unrestricted,
+        ):
+            return denied
+
+        if file_existed and is_creation:
+            return ToolResult(
+                tool_name="apply_patch",
+                content=f"Cannot create file: {target} already exists.",
+                success=False,
+            )
+        if not file_existed:
             original = ""
         else:
             if not path.is_file():

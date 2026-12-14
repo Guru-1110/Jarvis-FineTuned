@@ -477,15 +477,23 @@ class SystemBuilder:
     ):
         """Resolve tool instances via MCPServer (primary) + external MCP servers."""
         from openjarvis.mcp.server import MCPServer
-        from openjarvis.tools._paths import validate_allowed_dirs
-
-        internal_server = MCPServer(
-            bus=bus,
-            capability_policy=capability_policy,
-            rate_limiter=rate_limiter,
-            agent_id="system:mcp",
-            allowed_dirs=validate_allowed_dirs(config.security.allowed_dirs),
+        from openjarvis.tools._paths import (
+            validate_allow_unrestricted_paths,
+            validate_allowed_dirs,
         )
+
+        mcp_kwargs: dict[str, Any] = {
+            "bus": bus,
+            "capability_policy": capability_policy,
+            "rate_limiter": rate_limiter,
+            "agent_id": "system:mcp",
+            "allowed_dirs": validate_allowed_dirs(config.security.allowed_dirs),
+        }
+        if validate_allow_unrestricted_paths(
+            getattr(config.security, "allow_unrestricted_paths", False)
+        ):
+            mcp_kwargs["allow_unrestricted_paths"] = True
+        internal_server = MCPServer(**mcp_kwargs)
         for tool in internal_server.get_tools():
             self._inject_tool_deps(tool, engine, model, memory_backend, channel_backend)
 

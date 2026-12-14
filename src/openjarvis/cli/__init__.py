@@ -51,15 +51,47 @@ def _should_skip_update_check(ctx: click.Context, argv: list[str]) -> bool:
         "(overrides JARVIS_SKIP_MODEL_PICK)."
     ),
 )
+@click.option(
+    "--allow-personal-cwd",
+    is_flag=True,
+    default=False,
+    help=(
+        "Allow running from a user profile or personal root directory "
+        "(Desktop, Documents, Downloads, OneDrive)."
+    ),
+)
+@click.option(
+    "--confirm-default-home",
+    is_flag=True,
+    default=False,
+    help=(
+        "Confirm creating default ~/.openjarvis state when OPENJARVIS_HOME is unset."
+    ),
+)
 @click.pass_context
-def cli(ctx: click.Context, verbose: bool, quiet: bool, pick_model_bare: bool) -> None:
+def cli(
+    ctx: click.Context,
+    verbose: bool,
+    quiet: bool,
+    pick_model_bare: bool,
+    allow_personal_cwd: bool,
+    confirm_default_home: bool,
+) -> None:
     """Top-level CLI group."""
+    if not ctx.resilient_parsing:
+        from openjarvis.security.path_guard import ensure_safe_startup_cwd
+
+        if cwd_err := ensure_safe_startup_cwd(allow_override=allow_personal_cwd):
+            raise click.ClickException(cwd_err)
+
     from openjarvis.cli.log_config import setup_logging
 
     ctx.ensure_object(dict)
     ctx.obj["verbose"] = verbose
     ctx.obj["quiet"] = quiet
     ctx.obj["pick_model_bare"] = pick_model_bare
+    ctx.obj["allow_personal_cwd"] = allow_personal_cwd
+    ctx.obj["confirm_default_home"] = confirm_default_home
     setup_logging(verbose=verbose, quiet=quiet)
 
     # Check for updates on interactive commands. The banner is noise in
@@ -106,6 +138,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.channel_cmd import channel
     from openjarvis.cli.channels_cmd import channels
     from openjarvis.cli.chat_cmd import chat
+    from openjarvis.cli.comms_cmd import calendar_group, email_group
     from openjarvis.cli.compose_cmd import compose
     from openjarvis.cli.config_cmd import config
     from openjarvis.cli.connect_cmd import connect
@@ -126,6 +159,13 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.operators_cmd import operators
     from openjarvis.cli.optimize_cmd import optimize_group
     from openjarvis.cli.pearl_cmd import pearl
+    from openjarvis.cli.phase6_cmd import (
+        automation_group,
+        discover_group,
+        github_group,
+        search_group,
+        tutor_group,
+    )
     from openjarvis.cli.plan_cmd import plan
     from openjarvis.cli.quickstart_cmd import quickstart
     from openjarvis.cli.registry_cmd import registry
@@ -176,8 +216,15 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(connect, "connect")
     cli.add_command(digest, "digest")
     cli.add_command(career, "career")
+    cli.add_command(email_group, "email")
+    cli.add_command(calendar_group, "calendar")
     cli.add_command(dsa, "dsa")
     cli.add_command(plan, "plan")
+    cli.add_command(discover_group, "discover")
+    cli.add_command(github_group, "github")
+    cli.add_command(tutor_group, "tutor")
+    cli.add_command(search_group, "search")
+    cli.add_command(automation_group, "automation")
     cli.add_command(killswitch, "killswitch")
     cli.add_command(killswitch, "ks")
     cli.add_command(halt_cmd, "halt")

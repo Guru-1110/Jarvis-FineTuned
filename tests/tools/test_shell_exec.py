@@ -20,6 +20,11 @@ from openjarvis.core import get_python_executable
 from openjarvis.tools.shell_exec import ShellExecTool
 
 
+@pytest.fixture(autouse=True)
+def _workspace_tmp(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENJARVIS_WORKSPACE", str(tmp_path))
+
+
 def _rust_output(stdout: str = "", stderr: str = "", code: int = 0) -> str:
     """Build the Rust shell_exec output format."""
     return f"Exit code: {code}\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}"

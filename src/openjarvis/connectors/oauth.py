@@ -52,19 +52,17 @@ class OAuthProvider:
     credential_files: Tuple[str, ...] = ()
 
 
-# Combined scopes for all Google connectors so a single OAuth consent
-# authorises Drive, Calendar, Contacts, Gmail, and Tasks at once.
+# Combined read-only scopes for all Google connectors (F8 / F25 / F26).
+# Write/send operations require explicit F10 approval and are never granted
+# silently in default OAuth consent.
 GOOGLE_ALL_SCOPES: List[str] = [
     "openid",
     "email",
     "profile",
     "https://www.googleapis.com/auth/drive.readonly",
-    # calendar (not .readonly) so the proactive agent can accept/decline events.
-    "https://www.googleapis.com/auth/calendar",
+    "https://www.googleapis.com/auth/calendar.readonly",
     "https://www.googleapis.com/auth/contacts.readonly",
-    # gmail.modify (a superset of gmail.readonly) so the proactive agent
-    # can trash and label-modify (archive) emails after user approval.
-    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/gmail.readonly",
     "https://www.googleapis.com/auth/tasks.readonly",
 ]
 

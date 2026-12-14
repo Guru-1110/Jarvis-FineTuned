@@ -82,9 +82,31 @@ def _test_query(engine_key: str) -> str:
 
 @click.command()
 @click.option("--force", is_flag=True, help="Redo all steps even if already done.")
-def quickstart(force: bool) -> None:
+@click.option(
+    "--confirm-default-home",
+    is_flag=True,
+    default=False,
+    help="Confirm creating default ~/.openjarvis state when OPENJARVIS_HOME is unset.",
+)
+@click.pass_context
+def quickstart(
+    ctx: click.Context,
+    force: bool,
+    confirm_default_home: bool = False,
+) -> None:
     """Guided 5-step setup for new users."""
+    from openjarvis.cli._first_run import confirm_state_location
+
     console = Console()
+
+    # Confirm state directory creation before side effects when needed
+    if not DEFAULT_CONFIG_PATH.exists() or force:
+        confirm_state_location(
+            DEFAULT_CONFIG_DIR,
+            DEFAULT_CONFIG_PATH,
+            confirm_default_home=confirm_default_home
+            or bool((ctx.obj or {}).get("confirm_default_home", False)),
+        )
 
     # Step 1: Detect hardware
     console.print("[bold cyan][1/5][/bold cyan] Detecting hardware...")

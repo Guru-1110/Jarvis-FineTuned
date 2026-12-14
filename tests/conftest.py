@@ -23,6 +23,7 @@ import pytest
 _MISSING = object()
 _ORIGINAL_OPENJARVIS_HOME = os.environ.get("OPENJARVIS_HOME", _MISSING)
 _ORIGINAL_OPENJARVIS_CONFIG = os.environ.get("OPENJARVIS_CONFIG", _MISSING)
+_ORIGINAL_OPENJARVIS_WORKSPACE = os.environ.get("OPENJARVIS_WORKSPACE", _MISSING)
 _TEST_HOME = Path(tempfile.mkdtemp(prefix="openjarvis-test-home-"))
 _TEST_HOME_CLEANED = False
 os.environ["OPENJARVIS_HOME"] = str(_TEST_HOME)
@@ -30,6 +31,7 @@ os.environ["OPENJARVIS_HOME"] = str(_TEST_HOME)
 # at a developer's real file even when OPENJARVIS_HOME is isolated, so remove
 # it before config.py and its import-time constants are initialized.
 os.environ.pop("OPENJARVIS_CONFIG", None)
+os.environ.pop("OPENJARVIS_WORKSPACE", None)
 
 from openjarvis.core.config import GpuInfo, HardwareInfo, load_config  # noqa: E402
 from openjarvis.core.events import EventBus, reset_event_bus  # noqa: E402
@@ -77,6 +79,10 @@ def _cleanup_test_home() -> None:
         os.environ.pop("OPENJARVIS_CONFIG", None)
     else:
         os.environ["OPENJARVIS_CONFIG"] = str(_ORIGINAL_OPENJARVIS_CONFIG)
+    if _ORIGINAL_OPENJARVIS_WORKSPACE is _MISSING:
+        os.environ.pop("OPENJARVIS_WORKSPACE", None)
+    else:
+        os.environ["OPENJARVIS_WORKSPACE"] = str(_ORIGINAL_OPENJARVIS_WORKSPACE)
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:
@@ -127,6 +133,9 @@ def _isolated_openjarvis_home(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     monkeypatch.setenv("OPENJARVIS_HOME", str(_TEST_HOME))
     monkeypatch.delenv("OPENJARVIS_CONFIG", raising=False)
+    monkeypatch.delenv("OPENJARVIS_WORKSPACE", raising=False)
+    monkeypatch.delenv("OPENJARVIS_ALLOW_PERSONAL_CWD", raising=False)
+    monkeypatch.delenv("OPENJARVIS_ACCEPT_DEFAULT_HOME", raising=False)
     load_config.cache_clear()
     yield
     load_config.cache_clear()

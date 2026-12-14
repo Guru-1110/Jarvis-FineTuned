@@ -2,20 +2,27 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import multiprocessing
+import os
 import threading
 import time
 
 import pytest
 
+import openjarvis.memory.store as store_mod
 from openjarvis.core.registry import FactStoreRegistry
 from openjarvis.memory.store import (
+    _WINDOWS_REPLACE_BASE_DELAY_SECONDS,
+    _WINDOWS_REPLACE_MAX_ATTEMPTS,
+    _WINDOWS_REPLACE_MAX_DELAY_SECONDS,
     TRUST_AUTO,
     TRUST_TRUSTED,
     TRUST_UNTRUSTED,
     LocalFactStore,
     _cross_process_lock,
+    _is_transient_windows_replace_error,
     _lock_windows_blocking,
     create_fact_store,
     load_configured_facts,
@@ -295,6 +302,137 @@ def test_windows_lock_does_not_hide_unexpected_errors(tmp_path):
                 locking_api=BrokenWindowsLock(),
                 retry_interval=0,
             )
+
+
+def _win32_permission_error(winerror: int = 5) -> PermissionError:
+    """Build a PermissionError matching Windows WinError semantics on any OS."""
+    exc = PermissionError(errno.EACCES, "Access is denied", None, winerror)
+    if getattr(exc, "winerror", None) is None:
+        exc.winerror = winerror  # type: ignore[attr-defined]
+    return exc
+
+
+def test_flush_retries_transient_windows_permission_error(tmp_path, monkeypatch):
+    """_flush retries transient WinError 5 / EACCES from os.replace on Windows."""
+    path = tmp_path / "facts.jsonl"
+    store = LocalFactStore(path)
+
+    real_replace = os.replace
+    attempts = 0
+    sleeps: list[float] = []
+
+    def flaky_replace(src, dst):
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 3:
+            raise _win32_permission_error(5)
+        real_replace(src, dst)
+
+    monkeypatch.setattr(store_mod, "_is_windows_platform", lambda: True)
+    monkeypatch.setattr(os, "replace", flaky_replace)
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+
+    assert store.add("retried fact") is True
+    assert attempts == 4
+    assert len(sleeps) == 3
+    for idx, delay in enumerate(sleeps):
+        upper = min(
+            _WINDOWS_REPLACE_MAX_DELAY_SECONDS,
+            _WINDOWS_REPLACE_BASE_DELAY_SECONDS * (2**idx),
+        )
+        assert upper * 0.5 <= delay <= upper
+    assert list(tmp_path.glob("*.tmp")) == []
+    assert [f.text for f in LocalFactStore(path).list()] == ["retried fact"]
+
+
+def test_flush_reraises_after_bounded_windows_replace_retries(tmp_path, monkeypatch):
+    """Persistent WinError 5 fails after bounded retries and cleans up temp files."""
+    path = tmp_path / "facts.jsonl"
+    store = LocalFactStore(path)
+
+    attempts = 0
+    sleeps: list[float] = []
+
+    def always_denied(_src, _dst):
+        nonlocal attempts
+        attempts += 1
+        raise _win32_permission_error(5)
+
+    monkeypatch.setattr(store_mod, "_is_windows_platform", lambda: True)
+    monkeypatch.setattr(os, "replace", always_denied)
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+
+    with pytest.raises(PermissionError, match="Access is denied"):
+        store.add("blocked fact")
+
+    assert attempts == _WINDOWS_REPLACE_MAX_ATTEMPTS
+    assert len(sleeps) == _WINDOWS_REPLACE_MAX_ATTEMPTS - 1
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_flush_does_not_retry_non_transient_or_non_windows_errors(
+    tmp_path, monkeypatch
+):
+    """Non-transient errors and non-Windows PermissionErrors propagate immediately."""
+    path = tmp_path / "facts.jsonl"
+    store = LocalFactStore(path)
+
+    attempts = 0
+    sleeps: list[float] = []
+
+    def fail_invalid(_src, _dst):
+        nonlocal attempts
+        attempts += 1
+        raise OSError(errno.EINVAL, "Invalid argument")
+
+    monkeypatch.setattr(store_mod, "_is_windows_platform", lambda: True)
+    monkeypatch.setattr(os, "replace", fail_invalid)
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+
+    with pytest.raises(OSError, match="Invalid argument"):
+        store.add("invalid error fact")
+    assert attempts == 1
+    assert sleeps == []
+    assert list(tmp_path.glob("*.tmp")) == []
+
+    attempts = 0
+
+    def fail_eacces(_src, _dst):
+        nonlocal attempts
+        attempts += 1
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(store_mod, "_is_windows_platform", lambda: False)
+    monkeypatch.setattr(os, "replace", fail_eacces)
+
+    with pytest.raises(PermissionError, match="Permission denied"):
+        store.add("linux error fact")
+    assert attempts == 1
+    assert sleeps == []
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_transient_windows_replace_error_classification(monkeypatch):
+    """Verify platform and error-code gating for replace retry classification."""
+    monkeypatch.setattr(store_mod.sys, "platform", "win32")
+    assert _is_transient_windows_replace_error(_win32_permission_error(5)) is True
+    assert _is_transient_windows_replace_error(_win32_permission_error(32)) is True
+    assert (
+        _is_transient_windows_replace_error(
+            PermissionError(errno.EACCES, "Access is denied")
+        )
+        is True
+    )
+    assert _is_transient_windows_replace_error(OSError(errno.EINVAL, "bad")) is False
+
+    monkeypatch.setattr(store_mod.sys, "platform", "linux")
+    assert _is_transient_windows_replace_error(_win32_permission_error(5)) is False
+    assert (
+        _is_transient_windows_replace_error(
+            PermissionError(errno.EACCES, "Permission denied")
+        )
+        is False
+    )
 
 
 def test_load_skips_malformed_lines(tmp_path):

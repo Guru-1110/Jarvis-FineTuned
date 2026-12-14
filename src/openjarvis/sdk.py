@@ -66,7 +66,14 @@ class MemoryHandle:
 
         backend = self._get_backend()
         cfg = ChunkConfig(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
-        chunks = ingest_path(Path(path), config=cfg)
+        chunks = ingest_path(
+            Path(path),
+            config=cfg,
+            allowed_dirs=self._config.security.allowed_dirs,
+            allow_unrestricted_paths=bool(
+                getattr(self._config.security, "allow_unrestricted_paths", False)
+            ),
+        )
 
         doc_ids: List[str] = []
         for chunk in chunks:

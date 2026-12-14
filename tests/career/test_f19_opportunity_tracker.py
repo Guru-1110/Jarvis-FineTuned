@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import importlib
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
+from typing import Optional
 from unittest.mock import MagicMock
 
 import pytest
@@ -150,7 +151,25 @@ def test_f19_duplicate_warning_and_fts_search(tmp_path: Path) -> None:
         store.close()
 
 
-def test_f19_test_round_auto_tasks_quiet_hours_and_briefing(tmp_path: Path) -> None:
+def _freeze_utc_now(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: datetime, *targets: str
+) -> None:
+    """Freeze module ``datetime.now`` calls to *fixed_now* in tests."""
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz: Optional[tzinfo] = None) -> datetime:
+            if tz is None:
+                return fixed_now.replace(tzinfo=None)
+            return fixed_now.astimezone(tz)
+
+    for target in targets:
+        monkeypatch.setattr(target, _FrozenDatetime)
+
+
+def test_f19_test_round_auto_tasks_quiet_hours_and_briefing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     t_store = SchedulerStore(db_path=str(tmp_path / "scheduler.db"))
     scheduler = TaskScheduler(
         store=t_store,
@@ -159,7 +178,16 @@ def test_f19_test_round_auto_tasks_quiet_hours_and_briefing(tmp_path: Path) -> N
     tracker = CareerTrackerStore(db_path=tmp_path / "career.db", scheduler=scheduler)
     planner = PlannerStore(db_path=tmp_path / "planner.db")
     try:
-        now = datetime(2026, 12, 10, 10, 0, tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc).replace(
+            hour=10, minute=0, second=0, microsecond=0
+        )
+        _freeze_utc_now(
+            monkeypatch,
+            now,
+            "openjarvis.scheduler.scheduler.datetime",
+            "openjarvis.career.tracker.datetime",
+            "openjarvis.agents.planner.datetime",
+        )
         deadline = (now + timedelta(days=3)).replace(hour=0, minute=0).isoformat()
         opp = tracker.create_opportunity(
             "Accenture",
@@ -249,6 +277,11 @@ def test_f19_routes_cli_and_tools_with_kill_switch(
     ks = KillSwitch(state_path=tmp_path / "kill_switch.json", audit_logger=audit)
     app.state.kill_switch = ks
 
+    deadline_iso = (
+        (datetime.now(timezone.utc) + timedelta(days=7))
+        .replace(hour=12, minute=0, second=0, microsecond=0)
+        .isoformat()
+    )
     client = TestClient(app)
     res = client.post(
         "/v1/career/opportunities",
@@ -256,7 +289,7 @@ def test_f19_routes_cli_and_tools_with_kill_switch(
             "company": "Stripe",
             "role": "Backend Intern",
             "link": "https://stripe.com/jobs/1",
-            "deadline_at": "2026-12-20T12:00:00+00:00",
+            "deadline_at": deadline_iso,
         },
     )
     assert res.status_code == 200

@@ -438,7 +438,8 @@ class GCalendarConnector(BaseConnector):
         return token
 
     def accept_event(self, event_id: str, calendar_id: str = "primary") -> None:
-        """Accept a calendar invite by setting responseStatus to 'accepted'."""
+        """Accept a calendar invite (blocked if killed or run is tainted)."""
+        self._guard_calendar_mutation()
         token = self._get_token()
         user_email = _gcal_api_user_email(token)
         event = _gcal_api_event_get(token, calendar_id, event_id)
@@ -454,8 +455,27 @@ class GCalendarConnector(BaseConnector):
             updated.append({"email": user_email, "responseStatus": "accepted"})
         _gcal_api_event_patch(token, calendar_id, event_id, {"attendees": updated})
 
+    def _guard_calendar_mutation(self) -> None:
+        from openjarvis.security.boundary import SecurityBlockError
+        from openjarvis.security.kill_switch import (
+            KillSwitchEngagedError,
+            get_kill_switch,
+        )
+        from openjarvis.security.taint import get_active_run_taint
+
+        if get_kill_switch().is_engaged():
+            raise KillSwitchEngagedError(
+                "Blocked calendar mutation: global kill switch is engaged."
+            )
+        active_taint = get_active_run_taint()
+        if active_taint is not None and active_taint.tainted:
+            raise SecurityBlockError(
+                "Blocked calendar mutation while active run is tainted (N2)."
+            )
+
     def decline_event(self, event_id: str, calendar_id: str = "primary") -> None:
-        """Decline a calendar invite by setting responseStatus to 'declined'."""
+        """Decline a calendar invite (blocked if killed or run is tainted)."""
+        self._guard_calendar_mutation()
         token = self._get_token()
         user_email = _gcal_api_user_email(token)
         event = _gcal_api_event_get(token, calendar_id, event_id)
@@ -470,6 +490,24 @@ class GCalendarConnector(BaseConnector):
         if not found and user_email:
             updated.append({"email": user_email, "responseStatus": "declined"})
         _gcal_api_event_patch(token, calendar_id, event_id, {"attendees": updated})
+
+    def _guard_calendar_mutation(self) -> None:
+        from openjarvis.security.boundary import SecurityBlockError
+        from openjarvis.security.kill_switch import (
+            KillSwitchEngagedError,
+            get_kill_switch,
+        )
+        from openjarvis.security.taint import get_active_run_taint
+
+        if get_kill_switch().is_engaged():
+            raise KillSwitchEngagedError(
+                "Blocked calendar mutation: global kill switch is engaged."
+            )
+        active_taint = get_active_run_taint()
+        if active_taint is not None and active_taint.tainted:
+            raise SecurityBlockError(
+                "Blocked calendar mutation while active run is tainted (N2)."
+            )
 
     def sync_status(self) -> SyncStatus:
         """Return sync progress from the most recent :meth:`sync` call."""
