@@ -30,8 +30,9 @@ taint, and F10 single-use approvals (`phase6_tools.py`, `phase6_routes.py`,
 `phase6_cmd.py`); added read-only installer & Pearl mining audit
 (`docs/upgrade/INSTALLER_MINING_AUDIT.md`, `F29`); and added the offline
 5-snippet walkthrough (`docs/SECURITY_DEMO.md`), verification test
-(`tests/security/test_f30_security_demo.py`), `README.md` updates, and
-`docs/upgrade/PHASE6_REPORT.md` (`F30`).
+(`tests/security/test_f30_security_demo.py`), `README.md` updates,
+`docs/upgrade/PHASE6_REPORT.md`, `docs/upgrade/PROGRESS.md`, and
+`docs/upgrade/FINAL_REPORT.md` (`F30`).
 (Undo: `git revert` Phase 6 commits on `phase-6-completion`.)
 
 **Phase 5 — Read-Only Email Triage & Calendar Conflict Detection (`F25`–`F26`)** —
@@ -120,6 +121,19 @@ stack with `mss`/`Pillow` fallbacks on other platforms. Adds the
 (default `16384`).
 
 ### Fixed
+
+**Transient Windows `PermissionError` on `LocalFactStore._flush` and date-anchored F19/F24 tests (`b8e3501a`, `16246830`)** —
+added bounded exponential+jittered backoff retry (`_replace_with_retry`) around
+`os.replace` in `LocalFactStore._flush` (`src/openjarvis/memory/store.py`) for
+transient Windows `PermissionError` (`WinError 5`/`32`, `EACCES`) caused by
+unguarded concurrent readers or AV/indexer file locks, along with 4 mock unit
+tests in `tests/memory/test_fact_store.py` (`36/36` unit tests and `30/30`
+multiprocess stress passes); and froze `datetime.now` (`_freeze_utc_now`) with
+relative future dates in `tests/career/test_f19_opportunity_tracker.py` (`4/4`
+passed) and `tests/career/test_f24_programs_weekly_review.py` (`2/2` passed)
+after verifying product code (`tracker.py`, `programs.py`, `scheduler.py`) was
+not at fault.
+(Undo: `git revert b8e3501a 16246830`.)
 
 **Apple Silicon energy was never measured, only modelled.**
 `telemetry/energy_apple.py` imported `AppleSiliconMonitor` from
