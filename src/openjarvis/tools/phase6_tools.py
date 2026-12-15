@@ -5,8 +5,6 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
-from openjarvis.career.discovery import DiscoveryStore
-from openjarvis.connectors.semantic_search import PartitionedSemanticSearch
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
 from openjarvis.tools._stubs import BaseTool, ToolSpec
@@ -47,6 +45,8 @@ class JobDiscoverTool(BaseTool):
     def execute(self, **params: Any) -> ToolResult:
         if blocked := self._kill_switch_blocked():
             return blocked
+        from openjarvis.career.discovery import DiscoveryStore
+
         store = DiscoveryStore(db_path=self._db_path)
         action = str(params.get("action") or "list_pending").strip().lower()
         try:
@@ -132,6 +132,8 @@ class SemanticSearchLocalTool(BaseTool):
                 content="Query must not be empty.",
                 success=False,
             )
+        from openjarvis.connectors.semantic_search import PartitionedSemanticSearch
+
         store = PartitionedSemanticSearch(db_path=self._db_path)
         try:
             hits = store.search(

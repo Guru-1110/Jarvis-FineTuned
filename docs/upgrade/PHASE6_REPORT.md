@@ -1,5 +1,17 @@
 # Phase 6 Closeout Report (`F27`–`F30`: Discovery, GitHub, Tutor, Semantic Search, Automations, Hygiene & Security Demo)
 
+## Windows import follow-up after PR #22 · 2026-12-15
+
+The approved Guard 1 exception covers incidental registrations on bare tools
+and learning imports. CLI and server entry points load agents explicitly.
+Fresh processes registered the same 22 agents after explicit import. The tools
+registry contained 64 tools and learning initialization registered 7 learners
+and 2 router policies without loading the OpenAI SDK.
+
+All 5 import checks, 9 Never-list checks and the offline smoke flow passed.
+The frontend passed 126 tests, TypeScript and Vite compilation. Ruff passed.
+Existing timeout limits and the baseline failure list remain unchanged.
+
 > **Date:** 2026-12-14  
 > **Branch:** `phase-6-completion` (stacked on `phase-5-email-calendar`; includes pre-merge fixes `16246830` & `b8e3501a`)  
 > **PRD Reference:** [docs/JARVIS_PRD.md](../JARVIS_PRD.md) (`§4 N1–N8`, `§5`, `§6.5`, `§13`), [`UPGRADE_PLAN.md`](../../UPGRADE_PLAN.md) (`§2 F10`, `§3`, `§4`), [`PHASE6_PLAN.md`](PHASE6_PLAN.md)

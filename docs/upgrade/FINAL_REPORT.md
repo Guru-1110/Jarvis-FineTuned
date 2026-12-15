@@ -1,5 +1,8 @@
 # OpenJarvis Upgrade Final Integration Report (Phases 0–6, `F1`–`F30` & `FIX-1`–`FIX-6`)
 
+> Follow-up after PR #22. Windows imports now defer optional dependencies.
+> The historical results below predate the [follow-up checks](PHASE6_REPORT.md).
+
 > **Fork:** `Guru-1110/Jarvis-FineTuned` (`phase-6-completion` stacked on `phase-5-email-calendar` -> `fix/tunnel-preflight-guard` -> `fix/privacy-safe-defaults` -> `main`)  
 > **Upstream Base:** `5a9b5268` (`origin/main`, read-only upstream) · **Baseline Snapshot:** `9d80ed54` (`168` upstream baseline IDs)  
 > **Date:** 2026-12-14 (updated from `v1.0.0` `release/v1` report dated `2026-12-06`; includes pre-merge fixes `16246830` & `b8e3501a`)
