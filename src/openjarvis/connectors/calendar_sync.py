@@ -11,11 +11,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from openjarvis.agents.planner import (
-    WEEKDAY_LABELS,
-    PlannerStore,
-    _parse_hhmm_minutes,
-)
 from openjarvis.core.paths import get_config_dir
 from openjarvis.security.boundary import SecurityBlockError, _resolve_audit_logger
 from openjarvis.security.injection_scanner import sanitize_untrusted_text
@@ -548,6 +543,12 @@ class CalendarManager:
             else self._db_path.parent / "planner.db"
         )
         if p_db.exists():
+            from openjarvis.agents.planner import (
+                WEEKDAY_LABELS,
+                PlannerStore,
+                _parse_hhmm_minutes,
+            )
+
             planner = PlannerStore(db_path=str(p_db))
             try:
                 all_slots = planner.list_free_slots()

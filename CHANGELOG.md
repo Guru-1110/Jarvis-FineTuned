@@ -2,6 +2,12 @@
 
 All notable changes to OpenJarvis are documented in this file.
 
+## Unreleased — Windows startup
+
+- Defer optional learning and connector dependencies until use. Tools and
+  complexity scoring no longer load agents or the OpenAI SDK on import.
+  Callers that enumerate agents must explicitly import `openjarvis.agents`.
+
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---

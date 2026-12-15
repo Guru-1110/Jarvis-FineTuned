@@ -1,5 +1,8 @@
 # OpenJarvis Upgrade Progress & Persistent Project Map
 
+> 2026-12-15 follow-up after PR #22. The lazy-import patch addresses the
+> three cold-start timeouts described below. See the [verification note](PHASE6_REPORT.md).
+
 > **Goal:** Upgrade OpenJarvis in place to satisfy [docs/JARVIS_PRD.md](../JARVIS_PRD.md) (v4.0) and [UPGRADE_PLAN.md](../../UPGRADE_PLAN.md), enforcing security in code (fail-closed) at every chokepoint.
 > **Last updated:** 2026-12-14 (branch `phase-6-completion`, pre-merge fixes `16246830` & `b8e3501a`; full suite verified `total=10568 passed=10119 failed=168 skipped=281 xfailed=0`; `baseline_hits_in_run=165`, `new_failures=3` cold-import timeouts diagnosed in [PHASE6_REPORT.md](PHASE6_REPORT.md); Never-list `9 passed, 0 failed, 0 skipped, 0 xfailed`).
 

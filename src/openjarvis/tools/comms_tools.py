@@ -5,8 +5,6 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
-from openjarvis.connectors.calendar_sync import CalendarManager
-from openjarvis.connectors.email_triage import EmailMessageInput, EmailTriageEngine
 from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
 from openjarvis.tools._stubs import BaseTool, ToolSpec
@@ -44,6 +42,11 @@ class EmailTriageReadTool(BaseTool):
     def execute(self, **params: Any) -> ToolResult:
         if blocked := self._kill_switch_blocked():
             return blocked
+        from openjarvis.connectors.email_triage import (
+            EmailMessageInput,
+            EmailTriageEngine,
+        )
+
         engine = EmailTriageEngine(db_path=self._db_path)
         try:
             res = engine.triage_message(
@@ -106,6 +109,8 @@ class EmailDraftReplyTool(BaseTool):
     def execute(self, **params: Any) -> ToolResult:
         if blocked := self._kill_switch_blocked():
             return blocked
+        from openjarvis.connectors.email_triage import EmailTriageEngine
+
         engine = EmailTriageEngine(db_path=self._db_path)
         try:
             draft = engine.create_draft(
@@ -159,6 +164,8 @@ class CalendarCheckConflictsTool(BaseTool):
     def execute(self, **params: Any) -> ToolResult:
         if blocked := self._kill_switch_blocked():
             return blocked
+        from openjarvis.connectors.calendar_sync import CalendarManager
+
         mgr = CalendarManager(db_path=self._db_path)
         try:
             conflicts = mgr.detect_conflicts(
